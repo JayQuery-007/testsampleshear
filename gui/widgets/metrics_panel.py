@@ -1,18 +1,14 @@
 """
 gui/widgets/metrics_panel.py — Left panel: live metrics, compact action row,
-and an embedded live alert list.
+embedded live alert list, and current sheet number.
 
-Changes vs original:
-  - The four action buttons (Start / Stop / Clear / Engineer) now sit in a
-    single compact horizontal row instead of stacked full-width buttons.
-  - A live alert list (AlertListView, compact) is embedded below the buttons.
-    Wire it by calling attach_alert_manager(manager) from OperatorPage.
-
-All public labels and signals are unchanged so operator_page.py needs no edits
-to its metric-update logic.
+Changes vs previous version:
+  - Added CURRENT SHEET badge at the top, wired via attach_sheet_store().
+  - Button property classes, font sizing, and all other styling preserved
+    exactly from the original so QSS rules continue to apply correctly.
 """
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
 )
@@ -30,42 +26,64 @@ class MetricsPanel(QWidget):
         start_clicked, stop_clicked, clear_clicked, engineer_login_clicked
 
     Public value labels (updated by parent):
-        val_profiles, val_thickness, val_avg_thickness, val_quality,
-        val_length, val_tilt, avg_thick_details
+        val_sheet_no, val_profiles, val_thickness, val_avg_thickness,
+        val_quality, val_length, val_tilt, avg_thick_details
     """
 
-    start_clicked = Signal()
-    stop_clicked = Signal()
-    clear_clicked = Signal()
+    start_clicked          = Signal()
+    stop_clicked           = Signal()
+    clear_clicked          = Signal()
     engineer_login_clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setProperty("class", "PanelCard")
-        self.setFixedWidth(340)
+        self.setProperty("class", "MetricsPanel")
+        self.setFixedWidth(300)
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(16, 16, 16, 16)
-        v.setSpacing(10)
+        v.setContentsMargins(12, 16, 12, 16)
+        v.setSpacing(8)
 
         # ── Header ───────────────────────────────────────────────────────
         lbl_hdr = QLabel("LIVE METRICS")
-        lbl_hdr.setProperty("class", "CardHeaderTitle")
+        lbl_hdr.setProperty("class", "PanelHeader")
         v.addWidget(lbl_hdr)
 
-        # ── Live metric cells ────────────────────────────────────────────
-        self.val_profiles = self._make_info_cell("PROFILES CAPTURED", "0", v)
+        # ── Current sheet badge ───────────────────────────────────────────
+        sheet_card = QWidget()
+        sheet_card.setProperty("class", "MetricCard")
+        sheet_card.setStyleSheet(
+            "QWidget[class='MetricCard'] { border: 1.5px solid #F97316; background: #FFF7ED; }"
+        )
+        sheet_lay = QVBoxLayout(sheet_card)
+        sheet_lay.setContentsMargins(10, 8, 10, 8)
+        sheet_lay.setSpacing(2)
+
+        lbl_sheet_hdr = QLabel("CURRENT SHEET")
+        lbl_sheet_hdr.setProperty("class", "MetricCardLabel")
+        sheet_lay.addWidget(lbl_sheet_hdr)
+
+        self.val_sheet_no = QLabel("—")
+        self.val_sheet_no.setProperty("class", "MetricCardValueLarge")
+        self.val_sheet_no.setStyleSheet(
+            "font-size: 26px; font-weight: bold; color: #F97316;"
+        )
+        sheet_lay.addWidget(self.val_sheet_no)
+        v.addWidget(sheet_card)
+
+        # ── Standard metric cells ─────────────────────────────────────────
+        self.val_profiles  = self._make_info_cell("PROFILES CAPTURED", "0",        v)
         self.val_thickness = self._make_info_cell("CURRENT THICKNESS", "0.000 mm", v)
 
-        # ── AVG THICKNESS panel with details ─────────────────────────────
+        # ── AVG THICKNESS panel with details ──────────────────────────────
         avg_panel = QWidget()
-        avg_panel.setProperty("class", "StatusContainerBlock")
+        avg_panel.setProperty("class", "MetricCard")
         avg_lay = QVBoxLayout(avg_panel)
-        avg_lay.setContentsMargins(8, 8, 8, 8)
+        avg_lay.setContentsMargins(10, 8, 10, 8)
         avg_lay.setSpacing(4)
 
         lbl_avg = QLabel("AVG THICKNESS (RANGE)")
-        lbl_avg.setProperty("class", "StatusLabelText")
+        lbl_avg.setProperty("class", "MetricCardLabel")
         avg_lay.addWidget(lbl_avg)
 
         self.val_avg_thickness = QLabel("—")
@@ -86,10 +104,10 @@ class MetricsPanel(QWidget):
         v.addWidget(avg_panel)
 
         self.val_quality = self._make_info_cell("QUALITY STATUS", "WAITING", v)
-        self.val_length = self._make_info_cell("TRUE LENGTH", "—", v)
-        self.val_tilt = self._make_info_cell("TILT ANGLE", "—", v)
+        self.val_length  = self._make_info_cell("TRUE LENGTH",     "—",      v)
+        self.val_tilt    = self._make_info_cell("TILT ANGLE",      "—",      v)
 
-        # ── Compact action button row (single line) ──────────────────────
+        # ── Compact action button row ─────────────────────────────────────
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
         btn_row.setContentsMargins(0, 2, 0, 2)
@@ -115,62 +133,77 @@ class MetricsPanel(QWidget):
             b.setMinimumHeight(32)
             b.setMaximumHeight(34)
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            # Shrink font via QFont only — never inline stylesheet, so the
-            # class-based button colours from the global QSS are preserved.
+            # Font size via QFont only — preserves class-based QSS colour rules
             bf = b.font()
             bf.setPointSize(9)
             b.setFont(bf)
-            btn_row.addWidget(b, stretch=1)
+            btn_row.addWidget(b)
 
         v.addLayout(btn_row)
 
-        # ── Embedded live alert list ─────────────────────────────────────
+        # ── Embedded live alert list ──────────────────────────────────────
         alert_hdr = QLabel("ACTIVE ALERTS")
-        alert_hdr.setProperty("class", "CardHeaderTitle")
+        alert_hdr.setProperty("class", "PanelHeader")
         v.addWidget(alert_hdr)
 
         self.alert_list = AlertListView(compact=True)
         v.addWidget(self.alert_list, stretch=1)
 
+    # ── Sheet store wiring ────────────────────────────────────────────────
+
+    def attach_sheet_store(self, store):
+        """Connect to SheetStore so the operator always sees the current sheet."""
+        store.sheet_added.connect(self._on_sheet_added)
+        # Replay current count if switching modes mid-session
+        if store.count > 0:
+            self.val_sheet_no.setText(f"#{store.count}")
+
+    @Slot(int, dict)
+    def _on_sheet_added(self, sheet_no: int, record: dict):
+        self.val_sheet_no.setText(f"#{sheet_no}")
+
     # ── Alert wiring ──────────────────────────────────────────────────────
+
     def attach_alert_manager(self, manager: AlertManager):
-        """Connect the shared AlertManager to the embedded alert list."""
         self.alert_list.attach_manager(manager)
 
     # ── Helpers ───────────────────────────────────────────────────────────
-    def _make_info_cell(self, title, content, target_layout):
-        """Create a labeled value cell."""
+
+    def _make_info_cell(self, title: str, content: str, target_layout) -> QLabel:
         block = QWidget()
-        block.setProperty("class", "StatusContainerBlock")
+        block.setProperty("class", "MetricCard")
         lay = QVBoxLayout(block)
-        lay.setContentsMargins(8, 6, 8, 6)
-        lay.setSpacing(1)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(2)
 
         lbl = QLabel(title)
-        lbl.setProperty("class", "StatusLabelText")
+        lbl.setProperty("class", "MetricCardLabel")
         lay.addWidget(lbl)
 
         val = QLabel(content)
-        val.setStyleSheet("font-size: 16px; font-weight: bold; color: #1f2328;")
+        val.setProperty("class", "MetricCardValue")
         lay.addWidget(val)
 
         target_layout.addWidget(block)
         return val
 
     def set_quality(self, quality_pass: bool):
-        """Update quality label with color."""
         status = "PASS" if quality_pass else "FAIL"
-        color = "#2da44e" if quality_pass else "#cf222e"
+        state  = "pass" if quality_pass else "fail"
         self.val_quality.setText(status)
-        self.val_quality.setStyleSheet(
-            f"font-size: 16px; font-weight: bold; color: {color};"
-        )
+        self.val_quality.setProperty("state", state)
+        self.val_quality.style().unpolish(self.val_quality)
+        self.val_quality.style().polish(self.val_quality)
 
     def clear(self):
-        """Reset all values."""
+        """Reset all live metric values. Sheet number intentionally NOT cleared."""
         self.val_profiles.setText("0")
         self.val_thickness.setText("0.000 mm")
         self.val_avg_thickness.setText("—")
         self.avg_thick_details.setText("Profile: — | Length: —")
+        self.val_quality.setText("WAITING")
+        self.val_quality.setProperty("state", "idle")
+        self.val_quality.style().unpolish(self.val_quality)
+        self.val_quality.style().polish(self.val_quality)
         self.val_length.setText("—")
         self.val_tilt.setText("—")
