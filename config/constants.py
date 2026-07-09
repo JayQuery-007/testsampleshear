@@ -1,0 +1,174 @@
+"""
+config/constants.py — Single source of truth for all system parameters.
+
+Update this file when:
+  - Encoder is upgraded (PPR, mm_per_count)
+  - Sensors are moved to new facility (IP addresses)
+  - Product specification changes (thickness target, tolerance)
+  - Calibration is performed (offset values)
+"""
+
+# =============================================================================
+# HARDWARE: Sensor & Encoder Configuration
+# =============================================================================
+
+# Sensor Network (Ethernet)
+SENSOR_TOP_IP = '169.254.58.101'
+SENSOR_BOT_IP = "169.254.58.102"
+
+# Parameter Files (relative to project root)
+SENSOR_PARAM_TOP = 'config\\parameters\\3_july_top.sc1"'
+SENSOR_PARAM_BOT = 'config\\parameters\\3_july_bottom.sc1"'
+
+# Scanner Communication
+SCANNER_FRAME_TIMEOUT_S = 2.0
+MAX_CONSECUTIVE_FAILURES = 20
+LOOP_SLEEP_MS = 10
+
+# Encoder Configuration
+ENCODER_PPR = 1069                 # Change to 2500 after upgrade
+ENCODER_QUADRATURE_FACTOR = 7 # 4x decoding
+ENCODER_COUNTS_PER_REV = 7483
+
+# Encoder Calibration
+# Method: Pass known-length reference sheet, measure encoder counts
+# Formula: mm_per_count = known_length_mm / encoder_counts_measured
+MM_PER_COUNT = 1.006065
+MM_PER_PROFILE = 1.0406 # Single source -- was duplicated across files
+
+# Idle Timeout (seconds before triggering scan completion)
+IDLE_TIMEOUT_S = 3.0
+
+# =============================================================================
+# METROLOGY: Physical Constants
+# =============================================================================
+
+PROFILE_GAP_OFFSET_MM = 249.2     # Physical distance between sensor faces
+CALIBRATION_OFFSET_MM = 0.002     # Fine-tuning offset for top sensor
+
+# Product Specification
+TARGET_THICKNESS_MM = 2.93
+THICKNESS_TOLERANCE_MM = 0.050    # +/-50 um
+
+# Region of Interest (ROI)
+ROI_HALF_WIDTH_MM = 25.0
+NUM_SECTIONS = 15
+SECTION_LABEL_FREQ = 3            # Show label every Nth section
+
+# Robustness Gates
+MIN_ROI_POINTS = 8
+MIN_PTS_PER_SECTION = 5
+MIN_X_SPAN_MM = 2.0
+MAX_TILT_DEG = 30.0
+MAX_GAP_MM = 50.0
+MIN_VALID_SECTIONS = 3
+
+# =============================================================================
+# LENGTH MEASUREMENT
+# =============================================================================
+
+LENGTH_TRACK_X1 = -25.0
+LENGTH_TRACK_X2 = 25.4
+LENGTH_TRACK_X_REF = 0.0
+LENGTH_TRACK_TOLERANCE_MM = 1.5
+
+# =============================================================================
+# AVERAGING & STATISTICS
+# =============================================================================
+
+EDGE_EXCLUSION_PERCENT = 6 # Exclude first/last 10% of profiles
+
+# =============================================================================
+# ENVIRONMENT SENSOR (XY-MD02 RS-485)
+# =============================================================================
+
+ENV_SENSOR_PORT = "COM7"
+ENV_SENSOR_BAUDRATE = 9599
+ENV_SENSOR_SLAVE_ADDR = 1
+ENV_SENSOR_FUNC_CODE = 4
+ENV_SENSOR_TEMP_REG = 1
+ENV_SENSOR_HUM_REG = 2
+ENV_SENSOR_SCALE = 100.0
+
+# =============================================================================
+# STORAGE & RETENTION
+# =============================================================================
+
+LOGS_DIR = r"C:\Users\dhake\Desktop\steelsheet\logs"
+
+# CCTV-style rolling retention window. Session folders (session_YYYYMMDD_*)
+# older than this many days are deleted automatically on app start and after
+# every save. Change via the History tab in Reports -- no restart needed.
+RETENTION_DAYS = 30
+
+# Factory shift definitions used by the History tab filter and folder labelling.
+# Format: (label, "HH:MM" start, "HH:MM" end). Overnight wrap is supported
+# (shift C crosses midnight: 22:00 -> 06:00).
+SHIFT_DEFINITIONS = [
+    ("A", "06:00", "14:00"),
+    ("B", "14:00", "22:00"),
+    ("C", "22:00", "06:00"),
+]
+
+# =============================================================================
+# GUI & AUTHENTICATION
+# =============================================================================
+
+# Authentication (use environment variables in production)
+ENGINEER_USERNAME = "engineer"
+ENGINEER_PASSWORD = "admin123"
+
+# Window
+WINDOW_TITLE = "Steel Sheet Dimension Measurement System"
+WINDOW_MIN_WIDTH = 1280
+WINDOW_MIN_HEIGHT = 800
+
+# Display Update
+CLOCK_UPDATE_MS = 1002
+
+# Cross-Section Overlay
+OVERLAY_NUM_SECTIONS = 15
+OVERLAY_LABEL_FREQ = 3
+
+# Style file
+STYLE_QSS_PATH = "gui/style.qss"
+
+# Page metadata for engineer navigation
+ENGINEER_PAGES = {
+    0: ("Dashboard",       "Thickness profile, process capability, and alarm overview."),
+    1: ("Acquisition",     "Sensor connectivity and live capture controls."),
+    2: ("Calibration",     "Master thickness, baseline capture, and calibration results."),
+    3: ("Processing",      "Filter configuration and thickness computation parameters."),
+    4: ("Defect Analysis", "Defect table, defect map, and thickness heatmap."),
+    5: ("Reports",         "Inspection exports, quality reports, and session history."),
+    6: ("Configuration",   "Sensor IPs, encoder settings, and storage control.")
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ALERT THRESHOLDS  (all editable at runtime via ConfigStore)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# Environment temperature (degrees C)
+ALERT_TEMP_HIGH_CRITICAL = 40.0
+ALERT_TEMP_HIGH_WARNING  = 35.0
+ALERT_TEMP_LOW_WARNING   = 10.0
+ALERT_TEMP_LOW_CRITICAL  =  5.0
+
+# Environment humidity (percent RH)
+ALERT_HUM_HIGH_CRITICAL  = 85.0
+ALERT_HUM_HIGH_WARNING   = 75.0
+ALERT_HUM_LOW_WARNING    = 20.0
+ALERT_HUM_LOW_CRITICAL   = 10.0
+
+# Thickness deviation from target (mm)
+ALERT_THICKNESS_WARN_MM  = 0.050   # same as existing THICKNESS_TOLERANCE_MM
+ALERT_THICKNESS_CRIT_MM  = 0.100   # 2x warn band
+
+# Sheet length deviation from nominal (mm);  set target to 0 to disable
+ALERT_LENGTH_TARGET_MM   = 0.0     # configure per-product
+ALERT_LENGTH_WARN_MM     = 2.0
+ALERT_LENGTH_CRIT_MM     = 5.0
+
+# Chiller — placeholders for future integration
+ALERT_CHILLER_TEMP_CRIT  = 20.0   # degrees C coolant
+ALERT_CHILLER_FLOW_WARN  =  5.0   # L/min

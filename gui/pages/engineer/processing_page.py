@@ -1,0 +1,57 @@
+"""
+gui/pages/engineer/processing_page.py — Filter/ROI/robustness-gate configuration.
+
+Everything here maps 1:1 onto MetrologyEngine attributes and is picked up
+live via ConfigStore while an inspection is running.
+"""
+
+from PySide6.QtWidgets import QLabel
+
+from gui.pages.engineer._base import ConfigPageBase
+
+
+class ProcessingPage(ConfigPageBase):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        note = QLabel("Changes apply immediately to the running measurement engine.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #6e7681; font-size: 11px; padding: 2px 4px;")
+        self.add_widget(note)
+
+        f = self.add_section(
+            "Region of Interest",
+            "Window around sheet centre used for thickness computation.",
+        )
+        self.bind_double(f, "ROI half-width", "ROI_HALF_WIDTH_MM", minimum=0.1, maximum=1000.0, decimals=2, suffix=" mm")
+        self.bind_int(f, "Number of cross-section sections", "NUM_SECTIONS", minimum=1, maximum=200)
+        self.bind_int(f, "Section label frequency (every Nth)", "SECTION_LABEL_FREQ", minimum=1, maximum=50)
+
+        f = self.add_section(
+            "Robustness Gates",
+            "Per-section/per-profile validity thresholds. Raising these makes the "
+            "engine stricter (fewer, more trustworthy sections).",
+        )
+        self.bind_int(f, "Min ROI points (per sensor)", "MIN_ROI_POINTS", minimum=1, maximum=10_000)
+        self.bind_int(f, "Min points per section", "MIN_PTS_PER_SECTION", minimum=1, maximum=10_000)
+        self.bind_double(f, "Min X span per section", "MIN_X_SPAN_MM", minimum=0.01, maximum=1000.0, decimals=2, suffix=" mm")
+        self.bind_double(f, "Max tilt angle", "MAX_TILT_DEG", minimum=0.0, maximum=89.0, decimals=1, suffix=" °")
+        self.bind_double(f, "Max physical gap", "MAX_GAP_MM", minimum=0.1, maximum=5000.0, decimals=2, suffix=" mm")
+        self.bind_int(f, "Min valid sections per profile", "MIN_VALID_SECTIONS", minimum=1, maximum=200)
+
+        f = self.add_section(
+            "Averaging & Statistics",
+            "Applied when a scan completes to compute the reported average thickness.",
+        )
+        self.bind_int(f, "Edge exclusion", "EDGE_EXCLUSION_PERCENT", minimum=0, maximum=49, suffix=" %")
+
+        f = self.add_section(
+            "Scanner Timing",
+            "Acquisition loop timing and failure handling.",
+        )
+        self.bind_double(f, "Frame timeout", "SCANNER_FRAME_TIMEOUT_S", minimum=0.05, maximum=60.0, decimals=2, suffix=" s")
+        self.bind_int(f, "Max consecutive failures", "MAX_CONSECUTIVE_FAILURES", minimum=1, maximum=10_000)
+        self.bind_int(f, "Loop sleep", "LOOP_SLEEP_MS", minimum=0, maximum=10_000, suffix=" ms")
+        self.bind_double(f, "Idle timeout (scan-complete trigger)", "IDLE_TIMEOUT_S", minimum=0.1, maximum=600.0, decimals=1, suffix=" s")
+
+        self.add_stretch()

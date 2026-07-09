@@ -1,0 +1,11 @@
+# Core dependencies
+numpy>=1.21.0
+PySide6>=6.4.0
+pyqtgraph>=0.13.0
+minimalmodbus>=0.1.0
+
+# Optional (for future features)
+# pymodbus>=2.5.0     # RS-485 Modbus for XY-MD02 environment sensor
+# scipy>=1.7.0        # Advanced signal processing
+# pandas>=1.3.0       # Data analysis / report exports
+# pytest>=6.2.0       # Unit testing
