@@ -1,7 +1,16 @@
 """
 gui/main_window.py  —  Main application window (DimensionWorkstation).
 
-Alert system integration:
+Sheet counter integration (new in this version):
+  - SheetStore is instantiated once here as the single source of truth for
+    per-sheet records and the running counter.
+  - LiveHardwareWorker.scan_complete → SheetStore.on_scan_complete
+  - LiveHardwareWorker.metrics_updated → SheetStore.on_metrics_updated  (tilt cache)
+  - SheetStore.sheet_added  → DashboardPage, MetricsPanel (operator), TopBar
+  - SheetStore.sheet_count_changed → topbar.set_sheet_count
+  - SheetStore.sheet_cleared → DashboardPage, MetricsPanel
+
+Alert system:
   - AlertManager is instantiated once here and shared to both views.
   - NO right-side drawer.  NO topbar badge.
   - Alerts appear inline: operator metrics panel + engineer dashboard + alerts page.
@@ -22,6 +31,7 @@ from gui.dialogs.login_dialog import LoginDialog
 from services.acquisition import LiveHardwareWorker
 from services.environment_worker import EnvironmentWorker
 from services.alert_manager import AlertManager
+from services.sheet_store import SheetStore
 
 # Each entry: (sensor_id, port, slave_address)
 ENV_SENSORS = [
@@ -44,7 +54,11 @@ class DimensionWorkstation(QMainWindow):
         # Central alert bus — no thread, just a QObject
         self.alert_manager = AlertManager(self)
 
+        # Central sheet record store — session-persistent counter
+        self.sheet_store = SheetStore(self)
+
         self._init_ui()
+        self._wire_sheet_store()
         self._start_environment_monitors()
 
     def _init_ui(self):
@@ -59,38 +73,67 @@ class DimensionWorkstation(QMainWindow):
         master_layout.addWidget(self.topbar)
 
         self.view_stack = QStackedWidget()
+        master_layout.addWidget(self.view_stack, stretch=1)
 
-        # Operator page
+        # ── Operator page ────────────────────────────────────────────────
         self.operator_page = OperatorPage()
         self.operator_page.start_clicked.connect(self.start_inspection)
         self.operator_page.stop_clicked.connect(self.stop_inspection)
+        self.operator_page.clear_clicked.connect(self._on_clear_data)
         self.operator_page.engineer_login_clicked.connect(self.launch_login_modal)
         self.view_stack.addWidget(self.operator_page)
 
-        # Engineer page
+        # ── Engineer page ────────────────────────────────────────────────
         self.engineer_page = EngineerPage()
-        self.engineer_page.exit_engineer_mode.connect(self.exit_engineer_mode)
         self.engineer_page.start_clicked.connect(self.start_inspection)
         self.engineer_page.stop_clicked.connect(self.stop_inspection)
+        self.engineer_page.exit_engineer_mode.connect(self.exit_engineer_mode_slot)
         self.view_stack.addWidget(self.engineer_page)
 
-        master_layout.addWidget(self.view_stack)
-
-        # Forward the shared AlertManager into the embedded alert lists
+        # ── Shared alert manager → both views ────────────────────────────
         self.operator_page.attach_alert_manager(self.alert_manager)
         self.engineer_page.attach_alert_manager(self.alert_manager)
 
-    # ── Environment monitors (always-on) ─────────────────────────────────
+    def _wire_sheet_store(self):
+        """
+        Fan SheetStore signals to all GUI consumers.
+
+        Wire-order:
+          SheetStore → TopBar                       (SHEETS node in topbar)
+          SheetStore → OperatorPage.MetricsPanel    (current sheet badge)
+          SheetStore → EngineerPage.DashboardPage   (history table + stat tile)
+
+        The SheetStore itself is wired to the hardware worker inside
+        start_inspection() once a worker exists.
+        """
+        # TopBar — SHEETS node
+        self.sheet_store.sheet_count_changed.connect(self.topbar.set_sheet_count)
+
+        # Operator page — metrics panel current-sheet badge
+        self.operator_page.metrics.attach_sheet_store(self.sheet_store)
+
+        # Engineer dashboard — history table + stat tiles (routed via engineer_page)
+        self.engineer_page.attach_sheet_store(self.sheet_store)
+        self.sheet_store.sheet_count_changed.connect(
+            self.engineer_page.dashboard_page.on_sheet_count_changed
+        )
+
+    # ── Environment sensors ───────────────────────────────────────────────
 
     def _start_environment_monitors(self):
-        for sensor_id, port, slave in ENV_SENSORS:
-            worker = EnvironmentWorker(
-                sensor_id=sensor_id, port=port, slave_address=slave
-            )
-            # Topbar compact nodes
+        for sensor_id, port, slave_addr in ENV_SENSORS:
+            try:
+                worker = EnvironmentWorker(
+                    port=port,
+                    slave_address=slave_addr,
+                    sensor_id=sensor_id,
+                )
+            except Exception as exc:
+                print(f"[ENV] Failed to create worker for {sensor_id}: {exc}")
+                continue
+
             worker.env_updated.connect(self.topbar.set_env)
             worker.env_error.connect(self.topbar.set_env_error)
-            # Engineer environment page
             worker.env_updated.connect(self.engineer_page.on_env_updated)
             worker.env_error.connect(self.engineer_page.on_env_error)
             # Alert manager — environment threshold checks
@@ -112,14 +155,23 @@ class DimensionWorkstation(QMainWindow):
         self.engineer_page.on_acquisition_started()
 
         self.hardware_thread = LiveHardwareWorker()
+
+        # ── Standard connections ──────────────────────────────────────────
         self.hardware_thread.connection_status.connect(self._on_connection_status)
         self.hardware_thread.connection_status.connect(self.engineer_page.on_connection_status)
         self.hardware_thread.metrics_updated.connect(self.operator_page.on_metrics_updated)
         self.hardware_thread.metrics_updated.connect(self.engineer_page.on_metrics_updated)
         self.hardware_thread.raw_profiles_updated.connect(self.engineer_page.on_raw_profiles)
+
         # Alert manager — metrology threshold checks
         self.hardware_thread.metrics_updated.connect(self.alert_manager.check_metrics)
         self.hardware_thread.connection_status.connect(self.alert_manager.check_hw_status)
+
+        # ── Sheet store connections ───────────────────────────────────────
+        # 1. Cache latest tilt so it's included in the scan_complete record
+        self.hardware_thread.metrics_updated.connect(self.sheet_store.on_metrics_updated)
+        # 2. A scan_complete fires once per sheet — build the record and log it
+        self.hardware_thread.scan_complete.connect(self.sheet_store.on_scan_complete)
 
         self.hardware_thread.start()
 
@@ -136,6 +188,16 @@ class DimensionWorkstation(QMainWindow):
     def _on_connection_status(self, msg: str):
         self.topbar.set_hardware_status(msg)
 
+    # ── Clear data ────────────────────────────────────────────────────────
+
+    @Slot()
+    def _on_clear_data(self):
+        """
+        Clear all in-session display data.
+        Sheet counter is NOT reset (survives Stop/Clear; resets on restart).
+        """
+        self.sheet_store.on_clear()
+
     # ── Mode switching ────────────────────────────────────────────────────
 
     @Slot()
@@ -147,7 +209,8 @@ class DimensionWorkstation(QMainWindow):
             self.view_stack.setCurrentIndex(1)
 
     @Slot()
-    def exit_engineer_mode(self):
+    @Slot()
+    def exit_engineer_mode_slot(self):
         self.current_mode = "operator"
         self.topbar.set_mode("operator")
         self.view_stack.setCurrentIndex(0)

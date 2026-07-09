@@ -2,7 +2,7 @@
 gui/pages/engineer_page.py  —  Engineer viewport shell.
 
 Navigation (sidebar):
-    0  Dashboard        — stat tiles + embedded live alert list
+    0  Dashboard        — sheet history table, stat tiles, alert status
     1  Acquisition
     2  Calibration
     3  Processing
@@ -10,13 +10,14 @@ Navigation (sidebar):
     5  Reports
     6  Configuration
     7  Environment
-    8  Alerts            — full-page alert monitor (AlertsPage)
+    8  Alerts
 
-No right-side slide-out drawer.  The shared AlertManager is forwarded to:
-  - DashboardPage.attach_alert_manager()   (index 0)
-  - AlertsPage.attach_alert_manager()      (index 8)
-Call engineer_page.attach_alert_manager(manager) from main_window after
-both the engineer page and the AlertManager are constructed.
+Wire-up calls from main_window after construction:
+    engineer_page.attach_alert_manager(alert_manager)
+    engineer_page.attach_sheet_store(sheet_store)     ← NEW
+
+Signal names preserved exactly from original:
+    exit_engineer_mode, start_clicked, stop_clicked
 """
 
 from PySide6.QtCore import Signal, Slot, Qt
@@ -42,7 +43,6 @@ from services.alert_manager import AlertManager
 _ENV_IDX    = len(ENGINEER_PAGES)       # 7
 _ALERTS_IDX = len(ENGINEER_PAGES) + 1  # 8
 
-# Metadata for appended pages (title, subtitle)
 _EXTRA_PAGES = {
     _ENV_IDX: (
         "Environment",
@@ -56,9 +56,10 @@ _EXTRA_PAGES = {
 
 
 class EngineerPage(QWidget):
+    # Signal names match the original exactly so main_window wiring is unchanged
     exit_engineer_mode = Signal()
-    start_clicked = Signal()
-    stop_clicked = Signal()
+    start_clicked      = Signal()
+    stop_clicked       = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -67,7 +68,7 @@ class EngineerPage(QWidget):
         master_split.setContentsMargins(0, 0, 0, 0)
         master_split.setSpacing(0)
 
-        # ── Sidebar ──────────────────────────────────────────────────────
+        # ── Sidebar ───────────────────────────────────────────────────────
         sidebar = QWidget()
         sidebar.setObjectName("SidebarFrame")
         sidebar.setFixedWidth(240)
@@ -125,7 +126,7 @@ class EngineerPage(QWidget):
 
         master_split.addWidget(sidebar)
 
-        # ── Workspace ────────────────────────────────────────────────────
+        # ── Workspace ─────────────────────────────────────────────────────
         right_workspace = QWidget()
         workspace_layout = QVBoxLayout(right_workspace)
         workspace_layout.setContentsMargins(16, 16, 16, 16)
@@ -168,7 +169,6 @@ class EngineerPage(QWidget):
         self.acquisition_page.start_clicked.connect(self.start_clicked.emit)
         self.acquisition_page.stop_clicked.connect(self.stop_clicked.emit)
 
-        # Core pages (indices 0-6 from ENGINEER_PAGES)
         _page_map = {
             0: self.dashboard_page,
             1: self.acquisition_page,
@@ -186,28 +186,30 @@ class EngineerPage(QWidget):
                 page.setStyleSheet("color: #6e7681; font-size: 14px; padding: 40px;")
             self.engineer_stack.addWidget(page)   # indices 0-6
 
-        # Appended pages
         self.engineer_stack.addWidget(self.environment_page)  # index 7
         self.engineer_stack.addWidget(self.alerts_page)       # index 8
 
         workspace_layout.addWidget(self.engineer_stack)
-        master_split.addWidget(right_workspace, stretch=1)
+        master_split.addWidget(right_workspace)
 
     # ── Alert manager wiring ──────────────────────────────────────────────
 
     def attach_alert_manager(self, manager: AlertManager):
-        """Forward the shared AlertManager to dashboard summary + Alerts page."""
         self.dashboard_page.attach_alert_manager(manager)
         self.alerts_page.attach_alert_manager(manager)
+
+    # ── Sheet store wiring (NEW) ──────────────────────────────────────────
+
+    def attach_sheet_store(self, store):
+        """Forward the SheetStore to DashboardPage for the history table."""
+        self.dashboard_page.attach_sheet_store(store)
 
     # ── Live data fan-out ─────────────────────────────────────────────────
 
     @Slot(float, float, bool, list, list, list, list, list, list, float)
     def on_metrics_updated(self, thickness, length, quality_pass,
                            xt, zt, xb, zb, zt_display, sections, sheet_tilt_deg):
-        self.dashboard_page.on_metrics_updated(
-            thickness, length, quality_pass,
-            xt, zt, xb, zb, zt_display, sections, sheet_tilt_deg)
+        # DashboardPage feeds from SheetStore.scan_complete, not per-profile
         self.defect_page.on_metrics_updated(
             thickness, length, quality_pass,
             xt, zt, xb, zb, zt_display, sections, sheet_tilt_deg)
@@ -226,13 +228,14 @@ class EngineerPage(QWidget):
     @Slot()
     def on_acquisition_started(self):
         self.acquisition_page.on_started()
-        self.dashboard_page.reset()
         self.defect_page.reset()
         self.reports_page.reset()
+        # Dashboard sheet history is NOT reset on Start — accumulates all session
 
     @Slot()
     def on_acquisition_stopped(self):
         self.acquisition_page.on_stopped()
+        self.reports_page.on_session_stopped()
 
     # ── Environment fan-out ───────────────────────────────────────────────
 

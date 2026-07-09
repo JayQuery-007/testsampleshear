@@ -1,5 +1,9 @@
 """
 gui/widgets/topbar.py -- Top status bar (light theme, no inline setStyleSheet).
+
+Added in this version:
+    - SHEETS node (between MACHINE STATUS and ENV nodes)
+    - set_sheet_count(n) public method (called by main_window via SheetStore)
 """
 
 import datetime
@@ -31,6 +35,7 @@ class TopBar(QWidget):
         set_env_error(sensor_id, msg)
         set_hardware_status(msg)
         set_mode(mode)
+        set_sheet_count(n)
     """
 
     def __init__(self, parent=None):
@@ -60,6 +65,15 @@ class TopBar(QWidget):
         self.top_shift          = self._make_node("SHIFT",          "SHIFT A",    layout)
         self.top_machine_status = self._make_node("MACHINE STATUS", "STOPPED",    layout)
 
+        # ── Sheet counter node ────────────────────────────────────────────
+        # Sits right after MACHINE STATUS — visible in both operator and
+        # engineer modes.  Value is the session-persistent sheet count.
+        self.top_sheets = self._make_node("SHEETS", "0", layout)
+        # Give it a subtle orange tint to stand out
+        self.top_sheets.setStyleSheet(
+            "font-size: 16px; font-weight: bold; color: #F97316;"
+        )
+
         # Environmental sensor nodes
         self._env_nodes: dict[str, dict] = {}
         for sid, short_label in _TOPBAR_SENSORS.items():
@@ -69,8 +83,8 @@ class TopBar(QWidget):
         self.dot_top     = self._make_hw_dot("TOP LASER",    layout)
         self.dot_bottom  = self._make_hw_dot("BOTTOM LASER", layout)
         self.dot_encoder = self._make_hw_dot("ENCODER",      layout)
-        
-        # ── Alert count badge ─────────────────────────────────────────────
+
+        # Alert count badge
         self.alert_badge = AlertTopbarBadge()
         layout.addWidget(self.alert_badge)
 
@@ -89,7 +103,7 @@ class TopBar(QWidget):
     # ------------------------------------------------------------------ helpers
 
     def _make_node(self, label_text: str, val_text: str, target) -> QLabel:
-        """Labeled status box used for date, time, shift, machine status."""
+        """Labeled status box used for date, time, shift, machine status, sheets."""
         box = QWidget()
         box.setProperty("class", "StatusContainerBlock")
         lay = QVBoxLayout(box)
@@ -207,6 +221,11 @@ class TopBar(QWidget):
         self.mode_badge.style().unpolish(self.mode_badge)
         self.mode_badge.style().polish(self.mode_badge)
 
+    @Slot(int)
+    def set_sheet_count(self, count: int) -> None:
+        """Update the SHEETS node in the topbar.  Called by SheetStore signal."""
+        self.top_sheets.setText(str(count))
+
     # ------------------------------------------------------------------ clock
 
     @Slot()
@@ -215,7 +234,7 @@ class TopBar(QWidget):
         self.top_date.setText(now.strftime("%d %b %Y"))
         self.top_time.setText(now.strftime("%H:%M:%S"))
         hour = now.hour
-        if   6 <= hour < 14: self.top_shift.setText("SHIFT A")
+        if   6 <= hour < 14:  self.top_shift.setText("SHIFT A")
         elif 14 <= hour < 22: self.top_shift.setText("SHIFT B")
         else:                  self.top_shift.setText("SHIFT C")
 
