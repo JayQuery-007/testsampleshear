@@ -2,6 +2,10 @@
 metrology/length.py — Sheet length measurement with tilt-angle correction.
 
 Refactored from length_tracker.py to import defaults from config module.
+
+FIX: _EdgeColumn.update() now casts profile_count to int() explicitly,
+     preventing ctypes c_uint/c_long objects from leaking into arithmetic
+     in finalize() and causing 'unsupported operand type(s) for *: c_long'.
 """
 
 import numpy as np
@@ -41,9 +45,13 @@ class _EdgeColumn:
         has_material = np.any(np.abs(x_array - self.x_target) <= self.tolerance_mm)
 
         if has_material:
+            # Cast to plain Python int — guards against ctypes c_uint/c_long
+            # objects being passed in from data_gen(), which would cause
+            # TypeError on multiplication in finalize().
+            count = int(profile_count)
             if self.leading_count is None:
-                self.leading_count = profile_count
-            self.trailing_count = profile_count
+                self.leading_count = count
+            self.trailing_count = count
 
 
 class SheetTiltLengthTracker:
@@ -83,8 +91,8 @@ class SheetTiltLengthTracker:
         )
         x1, x2, x_ref, tolerance_mm = self.x1, self.x2, self.x_ref, self.tolerance_mm
 
-        self._col1 = _EdgeColumn(x1, tolerance_mm)
-        self._col2 = _EdgeColumn(x2, tolerance_mm)
+        self._col1    = _EdgeColumn(x1,    tolerance_mm)
+        self._col2    = _EdgeColumn(x2,    tolerance_mm)
         self._col_ref = _EdgeColumn(x_ref, tolerance_mm)
 
     def update(self, x_array, profile_count: int):
@@ -92,6 +100,12 @@ class SheetTiltLengthTracker:
         self._col1.update(x_array, profile_count)
         self._col2.update(x_array, profile_count)
         self._col_ref.update(x_array, profile_count)
+
+    def reset(self):
+        """Reset all edge columns for a new sheet."""
+        self._col1    = _EdgeColumn(self.x1,    self.tolerance_mm)
+        self._col2    = _EdgeColumn(self.x2,    self.tolerance_mm)
+        self._col_ref = _EdgeColumn(self.x_ref, self.tolerance_mm)
 
     def finalize(self, mm_per_profile: float) -> TiltTrackerResult:
         """
@@ -119,14 +133,14 @@ class SheetTiltLengthTracker:
             )
 
         # Tilt from leading-edge arrival times
-        dy_mm = (self._col2.leading_count - self._col1.leading_count) * mm_per_profile
-        dx_mm = self.x2 - self.x1
+        dy_mm     = (self._col2.leading_count - self._col1.leading_count) * mm_per_profile
+        dx_mm     = self.x2 - self.x1
         theta_rad = float(np.arctan2(dy_mm, dx_mm))
         theta_deg = float(np.degrees(theta_rad))
 
         # True length at reference column
-        d_y_mm = (self._col_ref.trailing_count - self._col_ref.leading_count) * mm_per_profile
-        cos_theta = float(np.cos(theta_rad))
+        d_y_mm        = (self._col_ref.trailing_count - self._col_ref.leading_count) * mm_per_profile
+        cos_theta     = float(np.cos(theta_rad))
         true_length_mm = d_y_mm * cos_theta
 
         result = TiltTrackerResult(

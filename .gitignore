@@ -29,14 +29,6 @@ logs/*.log
 docs/archive/
 docs/param_archive/
 
-# Sensor parameter files (keep locally, not in version control)
-config/parameters/*.sc1
-
-# Vendor SDK binaries (keep locally)
-pyllt/*.dll
-pyllt/*.lib
-pyllt/*.so
-
 # Backup files
 *.bak
 *.tmp

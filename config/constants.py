@@ -17,8 +17,8 @@ SENSOR_TOP_IP = '169.254.58.101'
 SENSOR_BOT_IP = "169.254.58.102"
 
 # Parameter Files (relative to project root)
-SENSOR_PARAM_TOP = 'config\\parameters\\3_july_top.sc1"'
-SENSOR_PARAM_BOT = 'config\\parameters\\3_july_bottom.sc1"'
+SENSOR_PARAM_TOP = 'config\\parameters\\3_july_top.sc1'
+SENSOR_PARAM_BOT = 'config\\parameters\\3_july_Bottom.sc1'
 
 # Scanner Communication
 SCANNER_FRAME_TIMEOUT_S = 2.0
