@@ -331,10 +331,15 @@ class SessionLogger:
                 w.writerow([k, self._safe_value(v)])
 
     def _write_profiles(self, session_data, path: Path):
+        # profile_count and encoder_count are populated straight from the
+        # sensor timestamp bytes when the profile record carries them; empty
+        # otherwise (safe for older session_data payloads and for anyone who
+        # hasn't wired the counters through the metrics_updated slot yet).
         fields = [
             "profile_idx", "timestamp_iso", "y_mm", "thickness_mm",
             "quality_pass", "tilt_deg", "true_length_mm",
             "num_sections_valid", "num_xt_points", "num_xb_points",
+            "profile_count", "encoder_count",
         ]
         with open(path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
@@ -351,6 +356,8 @@ class SessionLogger:
                     len(rec.get("sections", [])),
                     len(rec.get("xt", [])),
                     len(rec.get("xb", [])),
+                    rec.get("profile_count", ""),
+                    rec.get("encoder_count", ""),
                 ])
 
     def _write_sections(self, session_data, path: Path):
