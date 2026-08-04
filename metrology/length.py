@@ -138,9 +138,10 @@ class SheetTiltLengthTracker:
         theta_rad = float(np.arctan2(dy_mm, dx_mm))
         theta_deg = float(np.degrees(theta_rad))
 
-        # True length at reference column
+        # True length at reference column.
+        # theta_deg is converted to radians explicitly for the cos call.
         d_y_mm        = (self._col_ref.trailing_count - self._col_ref.leading_count) * mm_per_profile
-        cos_theta     = float(np.cos(theta_rad))
+        cos_theta     = float(np.cos(np.radians(theta_deg)))
         true_length_mm = d_y_mm * cos_theta
 
         result = TiltTrackerResult(

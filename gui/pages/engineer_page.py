@@ -247,6 +247,14 @@ class EngineerPage(QWidget):
     def on_env_error(self, sensor_id: str, msg: str):
         self.environment_page.on_env_error(sensor_id, msg)
 
+    @Slot(str, float)
+    def on_tc_updated(self, sensor_id: str, temp: float):
+        self.environment_page.on_tc_updated(sensor_id, temp)
+
+    @Slot(str, str)
+    def on_tc_error(self, sensor_id: str, msg: str):
+        self.environment_page.on_tc_error(sensor_id, msg)
+
     # ── Page switching ────────────────────────────────────────────────────
 
     @Slot(int)

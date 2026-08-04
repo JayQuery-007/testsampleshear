@@ -17,24 +17,24 @@ SENSOR_TOP_IP = '169.254.58.101'
 SENSOR_BOT_IP = "169.254.58.102"
 
 # Parameter Files (relative to project root)
-SENSOR_PARAM_TOP = 'config\\parameters\\3_july_top.sc1'
-SENSOR_PARAM_BOT = 'config\\parameters\\3_july_Bottom.sc1'
+SENSOR_PARAM_TOP = 'config\\parameters\\roi_top.sc1'
+SENSOR_PARAM_BOT = 'config\\parameters\\roi_bottom.sc1'
 
 # Scanner Communication
 SCANNER_FRAME_TIMEOUT_S = 2.0
 MAX_CONSECUTIVE_FAILURES = 20
-LOOP_SLEEP_MS = 10
+LOOP_SLEEP_MS = 0
 
 # Encoder Configuration
-ENCODER_PPR = 1069                 # Change to 2500 after upgrade
-ENCODER_QUADRATURE_FACTOR = 7 # 4x decoding
-ENCODER_COUNTS_PER_REV = 7483
+ENCODER_PPR = 2500 # Change to 2500 after upgrade
+ENCODER_QUADRATURE_FACTOR = 8 # 4x decoding
+ENCODER_COUNTS_PER_REV = 20000
 
 # Encoder Calibration
 # Method: Pass known-length reference sheet, measure encoder counts
 # Formula: mm_per_count = known_length_mm / encoder_counts_measured
-MM_PER_COUNT = 1.006065
-MM_PER_PROFILE = 1.0406 # Single source -- was duplicated across files
+MM_PER_COUNT = 0.4980
+MM_PER_PROFILE = 0.250 # Single source -- was duplicated across files
 
 # Idle Timeout (seconds before triggering scan completion)
 IDLE_TIMEOUT_S = 3.0
@@ -43,17 +43,17 @@ IDLE_TIMEOUT_S = 3.0
 # METROLOGY: Physical Constants
 # =============================================================================
 
-PROFILE_GAP_OFFSET_MM = 249.2     # Physical distance between sensor faces
-CALIBRATION_OFFSET_MM = 0.002     # Fine-tuning offset for top sensor
+PROFILE_GAP_OFFSET_MM = 247.367 # Physical distance between sensor faces
+CALIBRATION_OFFSET_MM = 0.001 # Fine-tuning offset for top sensor
 
 # Product Specification
-TARGET_THICKNESS_MM = 2.93
+TARGET_THICKNESS_MM = 2.81
 THICKNESS_TOLERANCE_MM = 0.050    # +/-50 um
 
 # Region of Interest (ROI)
-ROI_HALF_WIDTH_MM = 25.0
+ROI_HALF_WIDTH_MM = 24.7
 NUM_SECTIONS = 15
-SECTION_LABEL_FREQ = 3            # Show label every Nth section
+SECTION_LABEL_FREQ = 1 # Show label every Nth section
 
 # Robustness Gates
 MIN_ROI_POINTS = 8
@@ -61,7 +61,33 @@ MIN_PTS_PER_SECTION = 5
 MIN_X_SPAN_MM = 2.0
 MAX_TILT_DEG = 30.0
 MAX_GAP_MM = 50.0
-MIN_VALID_SECTIONS = 3
+MIN_VALID_SECTIONS = 1
+
+# =============================================================================
+# SIGNAL PREPROCESSING (applied inside MetrologyEngine before section geometry)
+# =============================================================================
+# Two-layer noise reduction. See metrology/preprocessing_data.py.
+#
+#   Layer 1 — signal algorithm     :  "none" | "cog" | "fir"
+#       cog  = Centre of Gravity  — weighted local average (spike-aware)
+#       fir  = FIR Gaussian       — bell-curve convolution (smooths jitter)
+#
+#   Layer 2 — statistical smoother :  "none" | "ma" | "ra" | "rmed"
+#       ma   = Moving Average     — CENTRED window, equal-weight mean
+#       ra   = Rolling Average    — CAUSAL window (backward-only) mean
+#       rmed = Rolling Median     — median of centred window (spike-resistant)
+#
+# Recommended for typical steel-sheet profiles on scanCONTROL 3002-50:
+#   Layer 1 = "fir",  window = 7
+#   Layer 2 = "rmed", window = 5
+# Gives ~19 % noise reduction with ~2.6 µm max edge drift.
+#
+# All four keys are live-editable in the engineer GUI's Processing page.
+
+PREPROCESS_L1_ALGO    = 'cog'
+PREPROCESS_L1_WINDOW  = 5
+PREPROCESS_L2_ALGO    = 'ma'
+PREPROCESS_L2_WINDOW  = 5
 
 # =============================================================================
 # LENGTH MEASUREMENT
@@ -76,19 +102,44 @@ LENGTH_TRACK_TOLERANCE_MM = 1.5
 # AVERAGING & STATISTICS
 # =============================================================================
 
-EDGE_EXCLUSION_PERCENT = 6 # Exclude first/last 10% of profiles
+EDGE_EXCLUSION_PERCENT = 0 # Exclude first/last 10% of profiles
 
 # =============================================================================
 # ENVIRONMENT SENSOR (XY-MD02 RS-485)
 # =============================================================================
 
-ENV_SENSOR_PORT = "COM7"
+ENV_SENSOR_PORT = "COM11"
 ENV_SENSOR_BAUDRATE = 9599
 ENV_SENSOR_SLAVE_ADDR = 1
 ENV_SENSOR_FUNC_CODE = 4
 ENV_SENSOR_TEMP_REG = 1
 ENV_SENSOR_HUM_REG = 2
 ENV_SENSOR_SCALE = 100.0
+
+# =============================================================================
+# THERMOCOUPLE SENSORS (STM32 USB-CDC serial)
+# =============================================================================
+# Registry of all thermocouple channels.
+# Format: (sensor_id, port, enabled)
+#
+#   sensor_id : str  — unique ID used in signals and GUI cards ("TC_1" … "TC_4")
+#   port      : str  — Windows COM port ("COM6", "COM9", …)
+#   enabled   : bool — False = card shown as "Not Connected"; worker not started
+#
+# To commission a new sensor:
+#   1. Wire the STM32 board to a USB port.
+#   2. Note the assigned COM port in Device Manager.
+#   3. Change enabled to True and update the port string.
+#   4. No code changes required elsewhere.
+
+TC_SENSORS = [
+    ("TC_1", "COM10",  True),   # Active — hardware present
+    ("TC_2", "COM10",  False),  # CONNECT WHEN HARDWARE ARRIVES
+    ("TC_3", "COM10", False),  # CONNECT WHEN HARDWARE ARRIVES
+    ("TC_4", "COM10", False),  # CONNECT WHEN HARDWARE ARRIVES
+]
+
+TC_BAUDRATE = 115200   # STM32 USB-CDC baud rate (same for all channels)
 
 # =============================================================================
 # STORAGE & RETENTION
@@ -138,7 +189,7 @@ ENGINEER_PAGES = {
     0: ("Dashboard",       "Thickness profile, process capability, and alarm overview."),
     1: ("Acquisition",     "Sensor connectivity and live capture controls."),
     2: ("Calibration",     "Master thickness, baseline capture, and calibration results."),
-    3: ("Processing",      "Filter configuration and thickness computation parameters."),
+    3: ("Processing",      "Signal preprocessing, filter configuration, and thickness computation parameters."),
     4: ("Defect Analysis", "Defect table, defect map, and thickness heatmap."),
     5: ("Reports",         "Inspection exports, quality reports, and session history."),
     6: ("Configuration",   "Sensor IPs, encoder settings, and storage control.")

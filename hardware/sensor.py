@@ -10,10 +10,43 @@ Direct port of vendor's SensorClass.py. Deviations from vendor code:
   4. get_sensor_details() uses writable buffers (fixes access-violation crash);
      NOT called anywhere in the app path — only used if someone calls
      connect_to_ip() manually. acquisition.py bypasses this entirely.
+
+────────────────────────────────────────────────────────────────────────────
+HIGH-SPEED FIX (Aug 2026): buffer-pool + ready-queue decoupling.
+
+The old design shared ONE profile_buffer and ONE event between the SDK
+callback thread and the consumer (data_gen) thread. At high belt speed the
+callback overwrote the buffer WHILE convert_part_profile_2_values was still
+reading it (torn profiles), and because event.set() is not a counter, any
+profile that arrived while the consumer was busy was silently lost — this is
+the "lag"/slip seen at speed.
+
+New design:
+  • A pool of N pre-allocated raw buffers (queue_depth, default 2048).
+  • The callback pops a FREE buffer, memmoves into it, pushes it to a READY
+    queue, and returns. It never touches a buffer the consumer is reading.
+  • data_gen() pops from the READY queue, converts, extracts, RETURNS the
+    buffer to the free pool, then yields. Buffer is returned *before* yield
+    so it is recycled promptly (a finally-after-yield would only run at GC).
+  • Drops are now EXPLICIT and COUNTED (self._overrun_count) instead of
+    silent corruption. profile_count gaps (SDK-side drops, before our
+    callback) are counted separately (self._sdk_gap_count).
+
+The queue is sized to hold a whole sheet's worth of profiles, so if the
+downstream metrology stage briefly falls behind during a fast pass, the
+backlog drains in the empty-belt gap between sheets — no spatial data lost.
+
+NOTE: a queue absorbs BURSTS and prevents tearing/loss; it does not create
+throughput. If the SUSTAINED profile rate exceeds what the consumer chain
+can process on average across sheet+gap, backlog() will climb run over run.
+In that case keep the acquisition thread light (convert + hand off only) and
+run MetrologyEngine on a separate stage, and/or vectorise the pure-Python
+loops in preprocessing_data.py (_cog, _rolling_median).
 """
 
 import time
 import threading
+import queue
 import ctypes as ct
 import numpy as np
 import socket
@@ -33,7 +66,7 @@ except ImportError:
 
 
 class LLTSensor:
-    def __init__(self):
+    def __init__(self, queue_depth: int = 2048):
         # Parametrize transmission
         self.start_data = 0
         self.data_width = 8
@@ -55,9 +88,24 @@ class LLTSensor:
         self.cmm_active    = ct.c_int(0)
         self.cmm_count     = ct.c_uint(0)
 
+        # ── buffer pool + ready queue (replaces single buffer + event) ──────
+        self._queue_depth = int(queue_depth)
+        self._buf_bytes   = 0            # set in set_profile_structure()
+        self._free_pool   = None         # queue.Queue of free ctypes buffers
+        self._ready_q     = None         # queue.Queue of filled buffers
+        self._pool_ready  = False
+
+        # Diagnostics
+        self._overrun_count  = 0         # profiles WE dropped (pool empty)
+        self._sdk_gap_count  = 0         # profiles the SDK dropped (pc gap>1)
+        self._max_backlog    = 0         # high-water mark of ready-queue depth
+        self._prof_last_pc   = None
+
+        # Kept for backward-compat only; the new path does not wait on it.
+        self.event = threading.Event()
+
         # Callback
         self.get_profile_cb = llt.buffer_cb_func(self.profile_callback)
-        self.event = threading.Event()
 
         # Null pointers
         self.null_ptr_short = ct.POINTER(ct.c_ushort)()
@@ -69,10 +117,35 @@ class LLTSensor:
         self.isConnected = False
         self.filename = None
 
+    # ─────────────────────────────────────────────────────────────────────────
     def profile_callback(self, data, size, user_data):
-        if user_data == 1:
-            ct.memmove(self.profile_buffer, data, size)
-            self.event.set()
+        """
+        SDK callback thread. MUST stay fast and non-blocking.
+
+        Pops a free buffer, copies the raw profile into it, pushes it to the
+        ready queue. If no free buffer is available the consumer chain is not
+        keeping up — we drop THIS profile and count it, rather than blocking
+        the SDK thread or overwriting a buffer being read.
+        """
+        if user_data != 1:
+            return
+        if not self._pool_ready:
+            return
+        try:
+            buf = self._free_pool.get_nowait()
+        except queue.Empty:
+            self._overrun_count += 1     # consumer too slow — explicit drop
+            return
+        ct.memmove(buf, data, size)
+        try:
+            self._ready_q.put_nowait(buf)
+        except queue.Full:
+            # Unreachable when maxsize == pool size (we hold one buffer), but
+            # guard anyway so a buffer is never leaked out of the pool.
+            self._free_pool.put(buf)
+            self._overrun_count += 1
+            return
+        self.event.set()                 # legacy "data available" flag
 
     # ─────────────────────────────────────────────────────────────────────────
 
@@ -105,12 +178,15 @@ class LLTSensor:
         else:
             self.resolution = int(self.resolution)
 
-        self.profile_buffer = (ct.c_ubyte * (self.resolution * self.data_width))()
         self.x = np.empty(self.resolution, dtype=float)
         self.z = np.empty(self.resolution, dtype=float)
         self.x_p = self.x.ctypes.data_as(ct.POINTER(ct.c_double))
         self.z_p = self.z.ctypes.data_as(ct.POINTER(ct.c_double))
         self.intensities = (ct.c_ushort * self.resolution)()
+
+        # ── allocate the buffer pool now that resolution is known ───────────
+        self._buf_bytes = self.resolution * self.data_width
+        self._build_pool()
 
         self.partial_profile_struct = llt.TPartialProfile(
             0, self.start_data, self.resolution, self.data_width
@@ -127,6 +203,78 @@ class LLTSensor:
         ret = llt.set_profile_config(self.hLLT, llt.TProfileConfig.PARTIAL_PROFILE)
         if ret < 1:
             raise ValueError("Error setting profile config: " + str(ret))
+
+    def _build_pool(self):
+        """(Re)allocate the free pool and ready queue for the current resolution."""
+        self._pool_ready = False
+        self._free_pool = queue.Queue()
+        self._ready_q   = queue.Queue(maxsize=self._queue_depth)
+        for _ in range(self._queue_depth):
+            self._free_pool.put((ct.c_ubyte * self._buf_bytes)())
+        self._overrun_count = 0
+        self._sdk_gap_count = 0
+        self._max_backlog   = 0
+        self._prof_last_pc  = None
+        self._pool_ready = True
+
+    def flush(self):
+        """
+        Drop any queued-but-unconsumed profiles and reset diagnostics.
+
+        Call between sheets/runs (e.g. from your sheet_reset path) if you want
+        each sheet to start with an empty backlog. Safe to call any time.
+        """
+        if not self._pool_ready:
+            return
+        while True:
+            try:
+                buf = self._ready_q.get_nowait()
+            except queue.Empty:
+                break
+            self._free_pool.put(buf)
+        self._overrun_count = 0
+        self._sdk_gap_count = 0
+        self._max_backlog   = 0
+        self._prof_last_pc  = None
+        self.event.clear()
+
+    def backlog(self) -> int:
+        """Current ready-queue depth. Watch this: if it climbs run-over-run
+        and doesn't drain in the inter-sheet gap, the consumer chain is the
+        sustained bottleneck (not this class)."""
+        return self._ready_q.qsize() if self._pool_ready else 0
+
+    def stats(self, reset: bool = False) -> dict:
+        """
+        Diagnostic snapshot. Read this after a fast pass vs a slow pass.
+
+          overrun_count : profiles WE dropped because the pool was empty
+                          (consumer chain too slow to drain in time)
+          sdk_gap_count : profiles the SENSOR/SDK dropped before our callback
+                          (network / Ethernet / packet-size / SDK buffer)
+          backlog       : ready-queue depth right now
+          max_backlog   : high-water mark since last reset
+
+        Clean interpretation:
+          overrun_count > 0            → your pipeline can't keep up; make the
+                                         consumer lighter or the queue deeper.
+          sdk_gap_count > 0            → loss is upstream of Python entirely;
+                                         check set_packet_size / GigE / cabling.
+          both ~0 but data still lags  → FIFO backlog latency; drain faster.
+        """
+        s = {
+            "overrun_count": self._overrun_count,
+            "sdk_gap_count": self._sdk_gap_count,
+            "backlog":       self.backlog(),
+            "max_backlog":   self._max_backlog,
+            "queue_depth":   self._queue_depth,
+        }
+        if reset:
+            self._overrun_count = 0
+            self._sdk_gap_count = 0
+            self._max_backlog   = 0
+            self._prof_last_pc  = None
+        return s
 
     def set_default_settings(self):
         ret = llt.set_feature(self.hLLT, llt.FEATURE_FUNCTION_TRIGGER, llt.TRIG_INTERNAL)
@@ -166,48 +314,87 @@ class LLTSensor:
 
     # ─────────────────────────────────────────────────────────────────────────
 
-    def data_gen(self, *args):
-        """Yields (x, z, profile_count, encoder_count) — 4-tuple."""
-        self.event.wait()
-        fret = llt.convert_part_profile_2_values(
-            self.hLLT, self.profile_buffer,
-            ct.byref(self.partial_profile_struct), self.scanner_type, 0, 1,
-            self.null_ptr_short, self.null_ptr_short,
-            self.null_ptr_short, self.x_p, self.z_p,
-            self.null_ptr_int, self.null_ptr_int,
-        )
-        if fret & llt.CONVERT_X == 0 or fret & llt.CONVERT_Z == 0:
-            raise ValueError("Error converting data: " + str(fret))
+    def data_gen(self, timeout: float = None):
+        """
+        Yields (x, z, profile_count, encoder_count) — 4-tuple.
 
-        for i in range(16):
-            self.timestamp[i] = self.profile_buffer[
-                self.resolution * self.data_width - 16 + i
-            ]
+        Pops one filled buffer from the ready queue, converts it, extracts the
+        timestamp/encoder, returns the buffer to the free pool, then yields.
+        Raises TimeoutError if no frame arrives within *timeout* seconds
+        (pass the frame_timeout_s from the acquisition loop).
 
-        llt.timestamp_2_time_and_count(
-            self.timestamp,
-            ct.byref(self.shutter_opened),
-            ct.byref(self.shutter_closed),
-            ct.byref(self.profile_count),
-        )
+        Drop-in compatible with the previous generator: callers still do
+            x, z, pc, ec = next(sensor.data_gen(frame_timeout_s))
+        """
+        if not self._pool_ready:
+            raise RuntimeError("Buffer pool not built — call set_profile_structure() first")
 
-        # Decode encoder counter from same timestamp block
-        llt.timestamp_2_cmm_trigger_and_in_count(
-            self.timestamp,
-            ct.byref(self.encoder_count),
-            ct.byref(self.cmm_trigger),
-            ct.byref(self.cmm_active),
-            ct.byref(self.cmm_count),
-        )
+        try:
+            buf = self._ready_q.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(f"Frame timeout ({timeout}s)")
 
-        self.event.clear()
+        # track high-water mark (qsize AFTER we popped, +1 for the one we hold)
+        depth = self._ready_q.qsize() + 1
+        if depth > self._max_backlog:
+            self._max_backlog = depth
 
-        yield (
-            self.x[self.z != 0],
-            self.z[self.z != 0],
-            int(self.profile_count.value),
-            int(self.encoder_count.value),
-        )
+        try:
+            fret = llt.convert_part_profile_2_values(
+                self.hLLT, buf,
+                ct.byref(self.partial_profile_struct), self.scanner_type, 0, 1,
+                self.null_ptr_short, self.null_ptr_short,
+                self.null_ptr_short, self.x_p, self.z_p,
+                self.null_ptr_int, self.null_ptr_int,
+            )
+            if fret & llt.CONVERT_X == 0 or fret & llt.CONVERT_Z == 0:
+                raise ValueError("Error converting data: " + str(fret))
+
+            # Timestamp is the last 16 bytes of THIS buffer.
+            for i in range(16):
+                self.timestamp[i] = buf[self._buf_bytes - 16 + i]
+
+            llt.timestamp_2_time_and_count(
+                self.timestamp,
+                ct.byref(self.shutter_opened),
+                ct.byref(self.shutter_closed),
+                ct.byref(self.profile_count),
+            )
+
+            # Decode encoder counter from same timestamp block
+            llt.timestamp_2_cmm_trigger_and_in_count(
+                self.timestamp,
+                ct.byref(self.encoder_count),
+                ct.byref(self.cmm_trigger),
+                ct.byref(self.cmm_active),
+                ct.byref(self.cmm_count),
+            )
+
+            pc = int(self.profile_count.value)
+            ec = int(self.encoder_count.value)
+
+            # Boolean masks return fresh copies, so they stay valid after the
+            # buffer is recycled and self.x/self.z are overwritten next call.
+            x = self.x[self.z != 0]
+            z = self.z[self.z != 0]
+        except Exception:
+            self._free_pool.put(buf)     # never leak a buffer on error
+            raise
+
+        # Buffer fully consumed — recycle it before yielding.
+        self._free_pool.put(buf)
+
+        # SDK-side drop detection (profiles lost before our callback).
+        if self._prof_last_pc is not None:
+            gap = pc - self._prof_last_pc
+            if gap > 1:
+                self._sdk_gap_count += (gap - 1)
+        self._prof_last_pc = pc
+
+        if self._ready_q.empty():
+            self.event.clear()
+
+        yield (x, z, pc, ec)
 
     # ─────────────────────────────────────────────────────────────────────────
 

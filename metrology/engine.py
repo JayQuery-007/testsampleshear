@@ -4,11 +4,17 @@ metrology/engine.py — Thickness measurement engine (dual-sensor geometry).
 Refactored from metrology_engine.py to import constants from config module.
 No more hardcoded values — all thresholds, ROI, and calibration come from
 config/constants.py.
+
+Signal preprocessing (Aug 2026 update): after the paired-sort step, both
+Z arrays are passed through metrology.preprocessing_data.SignalPreprocessor,
+which applies a two-layer noise-reduction pipeline (Layer 1: COG/FIR,
+Layer 2: MA/RA/RMED). Configured live from ConfigStore via ProcessingPage.
 """
 
 import numpy as np
 
 from config.runtime_config import config_store
+from metrology.preprocessing_data import SignalPreprocessor
 
 # Constant name -> MetrologyEngine attribute, kept in sync live via ConfigStore.
 _CONFIG_ATTR_MAP = {
@@ -37,6 +43,9 @@ class MetrologyEngine:
     construction time and kept up to date live: editing Processing/Calibration
     values in the engineer GUI updates self.<attr> on this instance immediately,
     even mid-scan.
+
+    Owns a SignalPreprocessor instance (self._preproc) whose settings are
+    also live-editable from the engineer GUI's Processing page.
     """
 
     def __init__(self):
@@ -44,6 +53,11 @@ class MetrologyEngine:
             setattr(self, attr_name, config_store.get(const_name))
 
         config_store.changed.connect(self._on_config_changed)
+
+        # Two-layer Z-noise reducer. See metrology/preprocessing_data.py.
+        # Its own settings (algorithm choice + window sizes) are wired
+        # through ConfigStore, so it also updates live.
+        self._preproc = SignalPreprocessor()
 
     def _on_config_changed(self, name, value):
         attr_name = _CONFIG_ATTR_MAP.get(name)
@@ -89,7 +103,7 @@ class MetrologyEngine:
         Returns
         -------
         dict with keys:
-            'status', 'thickness', 'sections', 'quality', etc.
+            'status', 'thickness', 'sections', 'quality', 'preprocessing', etc.
         """
         try:
             xt = np.asarray(x_top, dtype=float)
@@ -119,6 +133,13 @@ class MetrologyEngine:
             si_bot = np.argsort(xb_roi)
             xb_s = xb_roi[si_bot]
             zb_s = zb_roi[si_bot]
+
+            # ── 3b. PREPROCESSING — two-layer noise reduction ────────────
+            # See metrology/preprocessing_data.py. Layers default to a
+            # no-op when set to "none" in ConfigStore, so this is safe
+            # to call unconditionally.
+            zt_world_s = self._preproc.apply(zt_world_s)
+            zb_s       = self._preproc.apply(zb_s)
 
             xb_lo, xb_hi = float(xb_s[0]), float(xb_s[-1])
 
@@ -212,6 +233,7 @@ class MetrologyEngine:
                         f"only {len(local_thicknesses)} valid section(s); "
                         f"need {self.min_valid_sections} (likely a sheet-edge frame)"
                     ),
+                    "preprocessing": self._preproc.describe(),
                 }
 
             # ── 6. ROBUST AGGREGATION ────────────────────────────────────
@@ -233,6 +255,14 @@ class MetrologyEngine:
                 "zb": zb_roi.tolist(),
                 "zt_display": zt_world.tolist(),
                 "sections": sections,
+                # New fields — sorted + preprocessed arrays available for
+                # any downstream visualisation that wants to plot the
+                # smoothed profiles alongside the raw ones.
+                "xt_sorted":         xt_s.tolist(),
+                "xb_sorted":         xb_s.tolist(),
+                "zt_preprocessed":   zt_world_s.tolist(),
+                "zb_preprocessed":   zb_s.tolist(),
+                "preprocessing":     self._preproc.describe(),
             }
 
         except Exception as e:

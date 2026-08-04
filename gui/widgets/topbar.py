@@ -1,13 +1,22 @@
 """
-gui/widgets/topbar.py -- Top status bar (light theme, no inline setStyleSheet).
+gui/widgets/topbar.py -- Top status bar (light theme).
 
-Added in this version:
-    - SHEETS node (between MACHINE STATUS and ENV nodes)
-    - set_sheet_count(n) public method (called by main_window via SheetStore)
+Layout:
+  LEFT  : Brand title/subtitle  |  Date  Time  Shift  (right next to brand)
+  RIGHT : Machine Status (wide) | ENV1 | ENV2 | Alert badge | Mode badge (small)
+
+Changes vs previous:
+  - Date/Time/Shift are directly adjacent to brand, no wasted gap
+  - Machine Status min_w=200, font 13px bold
+  - SHEETS removed from topbar (now in metrics panel)
+  - TOP LASER / BOTTOM LASER / ENCODER dots removed
+  - Mode badge text shortened ("OPERATOR" / "ENGINEER"), font 10px, smaller padding
 """
 
 import datetime
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
+from PySide6.QtWidgets import (
+    QWidget, QSizePolicy, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
+)
 from PySide6.QtCore import QTimer, Slot
 from gui.widgets.alert_topbar_badge import AlertTopbarBadge
 from config.constants import CLOCK_UPDATE_MS
@@ -19,7 +28,6 @@ _TOPBAR_SENSORS = {
 
 
 def _set_dot(dot: QLabel, state: str) -> None:
-    """Update a StatusDot's state property and re-polish."""
     dot.setProperty("state", state)
     dot.style().unpolish(dot)
     dot.style().polish(dot)
@@ -27,72 +35,63 @@ def _set_dot(dot: QLabel, state: str) -> None:
 
 
 class TopBar(QWidget):
-    """
-    Top status bar: brand, date/time/shift, env nodes, hardware dots, mode badge.
-
-    Public methods:
-        set_env(sensor_id, temp, humidity)
-        set_env_error(sensor_id, msg)
-        set_hardware_status(msg)
-        set_mode(mode)
-        set_sheet_count(n)
-    """
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("TopbarFrame")
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 8, 14, 8)
-        layout.setSpacing(14)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(16, 0, 14, 0)
+        root.setSpacing(0)
 
-        # Brand block
-        brand_block = QVBoxLayout()
-        brand_block.setSpacing(2)
-        brand_title    = QLabel("STEEL SHEET DIMENSION MEASUREMENT SYSTEM")
+        # ── LEFT cluster: brand + date/time/shift ─────────────────────────
+        brand_col = QVBoxLayout()
+        brand_col.setSpacing(2)
+        brand_col.setContentsMargins(0, 0, 0, 0)
+        brand_title = QLabel("STEEL SHEET DIMENSION MEASUREMENT SYSTEM")
         brand_title.setObjectName("BrandTitle")
-        brand_subtitle = QLabel("Top Laser Sensor  -  Bottom Laser Sensor  -  Rotary Encoder")
+        brand_subtitle = QLabel("Laser Profile  |  Rotary Encoder  |  Metrology System")
         brand_subtitle.setObjectName("BrandSubtitle")
-        brand_block.addWidget(brand_title)
-        brand_block.addWidget(brand_subtitle)
-        layout.addLayout(brand_block)
+        brand_col.addWidget(brand_title)
+        brand_col.addWidget(brand_subtitle)
+        root.addLayout(brand_col)
 
-        layout.addStretch()
+        root.addWidget(self._vsep())
 
-        # Status nodes
-        self.top_date           = self._make_node("DATE",           "--/--/----", layout)
-        self.top_time           = self._make_node("TIME",           "--:--:--",   layout)
-        self.top_shift          = self._make_node("SHIFT",          "SHIFT A",    layout)
-        self.top_machine_status = self._make_node("MACHINE STATUS", "STOPPED",    layout)
+        self.top_date,  date_box  = self._node("DATE",  "--/--/----", 88)
+        self.top_time,  time_box  = self._node("TIME",  "--:--:--",   76)
+        self.top_shift, shift_box = self._node("SHIFT", "SHIFT A",    64)
+        for box in (date_box, time_box, shift_box):
+            root.addWidget(box, stretch=0)
 
-        # ── Sheet counter node ────────────────────────────────────────────
-        # Sits right after MACHINE STATUS — visible in both operator and
-        # engineer modes.  Value is the session-persistent sheet count.
-        self.top_sheets = self._make_node("SHEETS", "0", layout)
-        # Give it a subtle orange tint to stand out
-        self.top_sheets.setStyleSheet(
-            "font-size: 16px; font-weight: bold; color: #F97316;"
+        root.addWidget(self._vsep())
+
+        # ── Machine status — stretch=1 so it eats all free horizontal space
+        self.top_machine_status, ms_box = self._node("MACHINE STATUS", "STOPPED", 160)
+        self.top_machine_status.setStyleSheet(
+            "font-size: 13px; font-weight: bold; color: #0D1B2A;"
         )
+        ms_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        root.addWidget(ms_box, stretch=1)
+        root.addWidget(self._vsep())
 
-        # Environmental sensor nodes
+        # ENV nodes
         self._env_nodes: dict[str, dict] = {}
-        for sid, short_label in _TOPBAR_SENSORS.items():
-            self._env_nodes[sid] = self._make_env_node(short_label, layout)
+        for sid, label in _TOPBAR_SENSORS.items():
+            node, box = self._env_node(label)
+            self._env_nodes[sid] = node
+            root.addWidget(box)
+            root.addWidget(self._vsep())
 
-        # Hardware dots
-        self.dot_top     = self._make_hw_dot("TOP LASER",    layout)
-        self.dot_bottom  = self._make_hw_dot("BOTTOM LASER", layout)
-        self.dot_encoder = self._make_hw_dot("ENCODER",      layout)
-
-        # Alert count badge
+        # Alert badge
         self.alert_badge = AlertTopbarBadge()
-        layout.addWidget(self.alert_badge)
+        root.addWidget(self.alert_badge)
+        root.addSpacing(10)
 
-        # Mode badge
-        self.mode_badge = QLabel("OPERATOR MODE")
+        # Mode badge — compact
+        self.mode_badge = QLabel("OPERATOR")
         self.mode_badge.setObjectName("ModeStatusBadge")
         self.mode_badge.setProperty("mode", "operator")
-        layout.addWidget(self.mode_badge)
+        root.addWidget(self.mode_badge)
 
         # Clock
         self._clock = QTimer(self)
@@ -100,44 +99,51 @@ class TopBar(QWidget):
         self._clock.start(CLOCK_UPDATE_MS)
         self._tick()
 
-    # ------------------------------------------------------------------ helpers
+    # ── Factories ─────────────────────────────────────────────────────────
 
-    def _make_node(self, label_text: str, val_text: str, target) -> QLabel:
-        """Labeled status box used for date, time, shift, machine status, sheets."""
+    @staticmethod
+    def _vsep() -> QFrame:
+        f = QFrame()
+        f.setFrameShape(QFrame.Shape.VLine)
+        f.setStyleSheet(
+            "background-color: #C8D4E0; max-width: 1px; border: none; margin: 10px 6px;"
+        )
+        return f
+
+    @staticmethod
+    def _node(label_text: str, val_text: str, min_w: int = 80) -> tuple:
+        """Returns (value_QLabel, container_QWidget)."""
         box = QWidget()
         box.setProperty("class", "StatusContainerBlock")
+        box.setMinimumWidth(min_w)
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(8, 4, 8, 4)
-        lay.setSpacing(1)
-
+        lay.setContentsMargins(10, 5, 10, 5)
+        lay.setSpacing(2)
         lbl = QLabel(label_text)
         lbl.setProperty("class", "StatusLabelText")
         val = QLabel(val_text)
         val.setProperty("class", "StatusValueText")
-
         lay.addWidget(lbl)
         lay.addWidget(val)
-        target.addWidget(box)
-        return val
+        return val, box
 
-    def _make_env_node(self, short_label: str, target) -> dict:
-        """Compact env node: [dot  LABEL] / [temp  -  humidity]."""
+    @staticmethod
+    def _env_node(short_label: str) -> tuple:
+        """Returns (node_dict, container_QWidget)."""
         box = QWidget()
         box.setProperty("class", "StatusContainerBlock")
+        box.setMinimumWidth(110)
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(8, 4, 8, 4)
+        lay.setContentsMargins(10, 5, 10, 5)
         lay.setSpacing(2)
 
-        # Label row
         lbl_row = QHBoxLayout()
-        lbl_row.setSpacing(5)
+        lbl_row.setSpacing(4)
         lbl_row.setContentsMargins(0, 0, 0, 0)
-
         dot = QLabel()
         dot.setFixedSize(7, 7)
         dot.setProperty("class", "StatusDot")
         _set_dot(dot, "offline")
-
         lbl = QLabel(short_label)
         lbl.setProperty("class", "StatusLabelText")
         lbl_row.addWidget(dot)
@@ -145,51 +151,28 @@ class TopBar(QWidget):
         lbl_row.addStretch()
         lay.addLayout(lbl_row)
 
-        # Value row
         val_row = QHBoxLayout()
-        val_row.setSpacing(6)
+        val_row.setSpacing(3)
         val_row.setContentsMargins(0, 0, 0, 0)
-
         val_temp = QLabel("-- degC")
         val_temp.setProperty("class", "StatusValueText")
-        sep = QLabel("-")
+        sep = QLabel("|")
         sep.setProperty("class", "TopbarSeparator")
         val_hum = QLabel("-- %RH")
         val_hum.setProperty("class", "StatusValueText")
-
         val_row.addWidget(val_temp)
         val_row.addWidget(sep)
         val_row.addWidget(val_hum)
         lay.addLayout(val_row)
 
-        target.addWidget(box)
-        return {"dot": dot, "val_temp": val_temp, "val_humidity": val_hum}
+        return {"dot": dot, "val_temp": val_temp, "val_humidity": val_hum}, box
 
-    def _make_hw_dot(self, text: str, target) -> QLabel:
-        """Hardware status dot + label (inline, no box)."""
-        container = QWidget()
-        lay = QHBoxLayout(container)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(5)
-
-        dot = QLabel()
-        dot.setFixedSize(8, 8)
-        dot.setProperty("class", "StatusDot")
-        _set_dot(dot, "offline")
-
-        lbl = QLabel(text)
-        lbl.setProperty("class", "StatusLabelText")
-        lay.addWidget(dot)
-        lay.addWidget(lbl)
-        target.addWidget(container)
-        return dot
-
-    # ------------------------------------------------------------------ public
+    # ── Public slots ──────────────────────────────────────────────────────
 
     @Slot(str, float, float)
     def set_env(self, sensor_id: str, temp: float, humidity: float) -> None:
         node = self._env_nodes.get(sensor_id)
-        if node is None:
+        if not node:
             return
         _set_dot(node["dot"], "online")
         node["val_temp"].setText(f"{temp:.1f} degC")
@@ -198,7 +181,7 @@ class TopBar(QWidget):
     @Slot(str, str)
     def set_env_error(self, sensor_id: str, msg: str) -> None:
         node = self._env_nodes.get(sensor_id)
-        if node is None:
+        if not node:
             return
         _set_dot(node["dot"], "offline")
         node["val_temp"].setText("ERR")
@@ -206,27 +189,21 @@ class TopBar(QWidget):
 
     def set_hardware_status(self, msg: str) -> None:
         self.top_machine_status.setText(msg)
-        state = "online" if "ONLINE" in msg else "offline"
-        _set_dot(self.dot_top,     state)
-        _set_dot(self.dot_bottom,  state)
-        _set_dot(self.dot_encoder, state)
 
     def set_mode(self, mode: str) -> None:
         if mode == "engineer":
-            self.mode_badge.setText("ENGINEER HUB MODE")
+            self.mode_badge.setText("ENGINEER")
             self.mode_badge.setProperty("mode", "engineer")
         else:
-            self.mode_badge.setText("OPERATOR MODE")
+            self.mode_badge.setText("OPERATOR")
             self.mode_badge.setProperty("mode", "operator")
         self.mode_badge.style().unpolish(self.mode_badge)
         self.mode_badge.style().polish(self.mode_badge)
 
     @Slot(int)
     def set_sheet_count(self, count: int) -> None:
-        """Update the SHEETS node in the topbar.  Called by SheetStore signal."""
-        self.top_sheets.setText(str(count))
-
-    # ------------------------------------------------------------------ clock
+        # Sheets moved to MetricsPanel; kept for signal compat
+        pass
 
     @Slot()
     def _tick(self) -> None:
@@ -238,7 +215,6 @@ class TopBar(QWidget):
         elif 14 <= hour < 22: self.top_shift.setText("SHIFT B")
         else:                  self.top_shift.setText("SHIFT C")
 
-    # Keep old slot name for backward compat
     @Slot()
     def update_clock(self) -> None:
         self._tick()

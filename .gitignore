@@ -32,3 +32,5 @@ docs/param_archive/
 # Backup files
 *.bak
 *.tmp
+
+logs/

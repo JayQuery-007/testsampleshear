@@ -1,7 +1,7 @@
 """
 gui/main_window.py  —  Main application window (DimensionWorkstation).
 
-Sheet counter integration (new in this version):
+Sheet counter integration:
   - SheetStore is instantiated once here as the single source of truth for
     per-sheet records and the running counter.
   - LiveHardwareWorker.scan_complete → SheetStore.on_scan_complete
@@ -12,7 +12,6 @@ Sheet counter integration (new in this version):
 
 Alert system:
   - AlertManager is instantiated once here and shared to both views.
-  - NO right-side drawer.  NO topbar badge.
   - Alerts appear inline: operator metrics panel + engineer dashboard + alerts page.
 """
 
@@ -23,19 +22,20 @@ from PySide6.QtWidgets import (
 
 from config.constants import (
     WINDOW_TITLE, WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT,
+    TC_SENSORS, TC_BAUDRATE,
 )
 from gui.widgets.topbar import TopBar
 from gui.pages.operator_page import OperatorPage
 from gui.pages.engineer_page import EngineerPage
 from gui.dialogs.login_dialog import LoginDialog
 from services.acquisition import LiveHardwareWorker
-from services.environment_worker import EnvironmentWorker
+from services.environment_worker import EnvironmentWorker, ThermocoupleWorker
 from services.alert_manager import AlertManager
 from services.sheet_store import SheetStore
 
 # Each entry: (sensor_id, port, slave_address)
+# Remove any sensor that is not physically connected to avoid port conflicts.
 ENV_SENSORS = [
-    ("ENV_1", "COM7", 1),
     ("ENV_2", "COM8", 1),
 ]
 
@@ -49,7 +49,7 @@ class DimensionWorkstation(QMainWindow):
         self.current_mode = "operator"
         self.inspection_running = False
         self.hardware_thread = None
-        self.env_threads: list[EnvironmentWorker] = []
+        self.env_threads: list[EnvironmentWorker | ThermocoupleWorker] = []
 
         # Central alert bus — no thread, just a QObject
         self.alert_manager = AlertManager(self)
@@ -101,7 +101,7 @@ class DimensionWorkstation(QMainWindow):
         Wire-order:
           SheetStore → TopBar                       (SHEETS node in topbar)
           SheetStore → OperatorPage.MetricsPanel    (current sheet badge)
-          SheetStore → EngineerPage.DashboardPage   (history table + stat tile)
+          SheetStore → EngineerPage.DashboardPage   (history table + stat tiles)
 
         The SheetStore itself is wired to the hardware worker inside
         start_inspection() once a worker exists.
@@ -121,6 +121,7 @@ class DimensionWorkstation(QMainWindow):
     # ── Environment sensors ───────────────────────────────────────────────
 
     def _start_environment_monitors(self):
+        # ── XY-MD02 Modbus RTU workers ────────────────────────────────────
         for sensor_id, port, slave_addr in ENV_SENSORS:
             try:
                 worker = EnvironmentWorker(
@@ -136,12 +137,32 @@ class DimensionWorkstation(QMainWindow):
             worker.env_error.connect(self.topbar.set_env_error)
             worker.env_updated.connect(self.engineer_page.on_env_updated)
             worker.env_error.connect(self.engineer_page.on_env_error)
-            # Alert manager — environment threshold checks
             worker.env_updated.connect(self.alert_manager.check_env)
             worker.env_error.connect(self.alert_manager.check_env_error)
 
             worker.start()
             self.env_threads.append(worker)
+
+        # ── Thermocouple workers ──────────────────────────────────────────
+        for sid, port, enabled in TC_SENSORS:
+            if not enabled:
+                continue
+            try:
+                tc_worker = ThermocoupleWorker(
+                    sensor_id=sid,
+                    port=port,
+                    baudrate=TC_BAUDRATE,
+                )
+            except Exception as exc:
+                print(f"[TC] Failed to create worker for {sid}: {exc}")
+                continue
+
+            tc_worker.tc_updated.connect(self.engineer_page.on_tc_updated)
+            tc_worker.tc_error.connect(self.engineer_page.on_tc_error)
+
+            tc_worker.start()
+            self.env_threads.append(tc_worker)
+            print(f"[TC] Started {sid} on {port}")
 
     # ── Inspection control ────────────────────────────────────────────────
 
@@ -156,7 +177,7 @@ class DimensionWorkstation(QMainWindow):
 
         self.hardware_thread = LiveHardwareWorker()
 
-        # ── Standard connections ──────────────────────────────────────────
+        # ── Per-profile metrics ───────────────────────────────────────────
         self.hardware_thread.connection_status.connect(self._on_connection_status)
         self.hardware_thread.connection_status.connect(self.engineer_page.on_connection_status)
         self.hardware_thread.metrics_updated.connect(self.operator_page.on_metrics_updated)
@@ -167,10 +188,22 @@ class DimensionWorkstation(QMainWindow):
         self.hardware_thread.metrics_updated.connect(self.alert_manager.check_metrics)
         self.hardware_thread.connection_status.connect(self.alert_manager.check_hw_status)
 
-        # ── Sheet store connections ───────────────────────────────────────
-        # 1. Cache latest tilt so it's included in the scan_complete record
+        # ── Engineer Acquisition page — live boundary tiles + history table ──
+        self.hardware_thread.counters_updated.connect(
+            self.engineer_page.acquisition_page.on_counters_updated
+        )
+        self.hardware_thread.metrics_updated.connect(
+            self.engineer_page.acquisition_page.on_metrics_updated
+        )
+        self.hardware_thread.metrics_updated.connect(
+            self.engineer_page.acquisition_page.on_metrics_updated
+        )
+        self.hardware_thread.scan_complete_extended.connect(
+            self.engineer_page.acquisition_page.on_scan_complete_extended
+        )
+
+        # ── Sheet store — completed-sheet record (feeds Dashboard) ────────
         self.hardware_thread.metrics_updated.connect(self.sheet_store.on_metrics_updated)
-        # 2. A scan_complete fires once per sheet — build the record and log it
         self.hardware_thread.scan_complete.connect(self.sheet_store.on_scan_complete)
 
         self.hardware_thread.start()
@@ -208,7 +241,6 @@ class DimensionWorkstation(QMainWindow):
             self.topbar.set_mode("engineer")
             self.view_stack.setCurrentIndex(1)
 
-    @Slot()
     @Slot()
     def exit_engineer_mode_slot(self):
         self.current_mode = "operator"

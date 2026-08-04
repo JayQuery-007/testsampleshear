@@ -125,15 +125,15 @@ QLabel[class="StatusDot"][state="offline"] { background-color: #DC2626; }
 QLabel[class="StatusDot"][state="idle"]    { background-color: #8FA5B8; }
 QLabel[class="StatusDot"][state="warn"]    { background-color: #D97706; }
 
-/* Mode badge */
+/* Mode badge — compact */
 #ModeStatusBadge {
     background-color: #2563EB;
     color: #FFFFFF;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: bold;
-    letter-spacing: 0.8px;
-    padding: 7px 20px;
-    border-radius: 6px;
+    letter-spacing: 0.5px;
+    padding: 5px 12px;
+    border-radius: 5px;
     border: none;
 }
 #ModeStatusBadge[mode="operator"] { background-color: #2563EB; }
