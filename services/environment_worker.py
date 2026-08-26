@@ -22,8 +22,10 @@ Hardware — Thermocouple per sensor:
 import serial
 from PySide6.QtCore import QThread, Signal
 import minimalmodbus
+from pymodbus.client import ModbusSerialClient
+from pymodbus.exceptions import ModbusIOException
 
-# Poll interval in milliseconds (XY-MD02)
+# Poll interval in milliseconds (XY-MD02 and Modbus thermocouples)
 ENV_POLL_MS = 2000
 
 # Read timeout for thermocouple serial port (seconds)
@@ -112,119 +114,144 @@ class EnvironmentWorker(QThread):
     # add a _read_thermocouple() method here.
 
 
-# ── Thermocouple worker ───────────────────────────────────────────────────────
+# ── Modbus Thermocouple worker ────────────────────────────────────────────────
 
-class ThermocoupleWorker(QThread):
+class ModbusThermocoupleWorker(QThread):
     """
-    QThread that reads one STM32-based thermocouple sensor over USB-CDC serial
-    and emits tc_updated on every valid line received.
+    Single QThread that polls ALL MAX31855 thermocouples connected to one STM32
+    board over Modbus RTU (USB-RS485 adapter), then fans readings out per
+    sensor_id so the GUI slots stay unchanged.
 
-    The STM32 firmware continuously sends one ASCII float per line:
-        "25.63\\r\\n"
-    This worker blocks on readline() (up to TC_SERIAL_TIMEOUT_S) so no
-    busy-polling is needed; the thread wakes only when data arrives.
+    STM32 register layout (holding registers, FC03):
+        Register (i*2 + 0) : Temperature × 100, signed 16-bit
+                             e.g. 2550 → 25.50 °C, 65436 → -1.00 °C
+        Register (i*2 + 1) : Status code — 0 = OK, non-zero = fault
+
+    Config (all in constants.py):
+        TC_MODBUS_PORT     : COM port of the RS-485 adapter
+        TC_MODBUS_SLAVE_ID : Modbus slave address of the STM32
+        TC_MODBUS_BAUDRATE : Baud rate (must match STM32 firmware)
+        TC_MODBUS_COUNT    : Number of thermocouples wired up
+        TC_SENSORS         : [(sensor_id, label, stm32_pin, register_index), ...]
 
     Signals:
         tc_updated(str, float) : sensor_id, temperature °C
         tc_error(str, str)     : sensor_id, error message
-
-    Registry  (configured in constants.py):
-        TC_SENSORS = [
-            ("TC_1", "COM6",  True),   # ← active, hardware present
-            ("TC_2", "COM9",  False),  # ← stubbed — CONNECT WHEN HARDWARE ARRIVES
-            ("TC_3", "COM10", False),  # ← stubbed — CONNECT WHEN HARDWARE ARRIVES
-            ("TC_4", "COM11", False),  # ← stubbed — CONNECT WHEN HARDWARE ARRIVES
-        ]
     """
 
     tc_updated = Signal(str, float)   # sensor_id, temperature °C
     tc_error   = Signal(str, str)     # sensor_id, error message
 
-    def __init__(self, sensor_id: str, port: str,
-                 baudrate: int = 115200, parent=None):
+    def __init__(self, port: str, slave_id: int, baudrate: int,
+                 sensors: list, parent=None):
+        """
+        Args:
+            port     : COM port string, e.g. "COM10"
+            slave_id : Modbus slave address of the STM32
+            baudrate : Serial baud rate
+            sensors  : list of (sensor_id, label, stm32_pin, register_index)
+                       from TC_SENSORS in constants.py
+        """
         super().__init__(parent)
-        self.sensor_id    = sensor_id
         self.port         = port
+        self.slave_id     = slave_id
         self.baudrate     = baudrate
+        self.sensors      = sensors          # all TC channels
         self.keep_running = True
-        self._serial: serial.Serial | None = None
+        self._client: ModbusSerialClient | None = None
 
-    # ── Internal helpers ─────────────────────────────────────────────────────
+    # ── Internal helpers ──────────────────────────────────────────────────────
 
     def _connect(self) -> bool:
         try:
-            self._serial = serial.Serial(
+            self._client = ModbusSerialClient(
                 port=self.port,
                 baudrate=self.baudrate,
-                bytesize=8,
                 parity="N",
                 stopbits=1,
-                timeout=TC_SERIAL_TIMEOUT_S,
+                bytesize=8,
+                timeout=1.0,
             )
-            # Flush any stale buffered data that accumulated before open
-            self._serial.reset_input_buffer()
+            if not self._client.connect():
+                self.tc_error.emit("TC_ALL", f"Modbus connect failed on {self.port}")
+                return False
             return True
         except Exception as exc:
-            self.tc_error.emit(self.sensor_id, f"Connect failed: {exc}")
-            self._serial = None
+            self.tc_error.emit("TC_ALL", f"Connect error: {exc}")
+            self._client = None
             return False
 
-    def _read_line(self) -> float | None:
-     try:
-        raw = self._serial.readline()
-        if not raw:
-            return None
-        text = raw.decode(errors="ignore").strip()
-        if not text:
-            return None
+    def _read_all(self):
+        """
+        Read all TC registers in one Modbus burst.
+        Returns list of (sensor_id, temp_c) for OK channels,
+        and emits tc_error for faulted channels.
+        """
+        if not self.sensors:
+            return []
 
-        # Handle fault lines from STM32
-        if "fault" in text.lower() or "open" in text.lower():
-            self.tc_error.emit(self.sensor_id, text)
-            return None
+        # Total registers needed = highest index * 2 + 2
+        max_index   = max(reg_idx for _, _, _, reg_idx in self.sensors)
+        reg_count   = (max_index + 1) * 2
+        response    = None
 
-        # Format: "Temperature: 29.25 °C"
-        if ":" in text:
-            text = text.split(":")[1]   # → " 29.25 °C"
+        try:
+            try:
+                response = self._client.read_holding_registers(
+                    address=0, count=reg_count, slave=self.slave_id)
+            except TypeError:
+                try:
+                    response = self._client.read_holding_registers(
+                        address=0, count=reg_count, device_id=self.slave_id)
+                except TypeError:
+                    response = self._client.read_holding_registers(
+                        address=0, count=reg_count, unit=self.slave_id)
+        except ModbusIOException as exc:
+            for sensor_id, _, _, _ in self.sensors:
+                self.tc_error.emit(sensor_id, f"Modbus IO error: {exc}")
+            return []
+        except Exception as exc:
+            for sensor_id, _, _, _ in self.sensors:
+                self.tc_error.emit(sensor_id, f"Read error: {exc}")
+            return []
 
-        # Strip any non-numeric suffix (°C, C, etc.)
-        text = text.strip().split()[0]  # → "29.25"
+        if response is None or response.isError():
+            for sensor_id, _, _, _ in self.sensors:
+                self.tc_error.emit(sensor_id, "No response from STM32")
+            return []
 
-        return float(text)
+        results = []
+        for sensor_id, _label, _pin, reg_idx in self.sensors:
+            raw_temp = response.registers[reg_idx * 2]
+            status   = response.registers[reg_idx * 2 + 1]
 
-     except ValueError:
-        return None
-     except Exception as exc:
-        self.tc_error.emit(self.sensor_id, f"Read error: {exc}")
-        return None
+            if status != 0:
+                self.tc_error.emit(sensor_id, f"MAX31855 fault (code {status})")
+                continue
 
-    # ── QThread entry ────────────────────────────────────────────────────────
+            # Convert signed 16-bit (handles sub-zero temperatures)
+            if raw_temp > 32767:
+                raw_temp -= 65536
+            temp_c = raw_temp / 100.0
+            results.append((sensor_id, temp_c))
+
+        return results
+
+    # ── QThread entry ─────────────────────────────────────────────────────────
 
     def run(self):
         if not self._connect():
             return
 
-        consecutive_failures = 0
-        MAX_CONSECUTIVE_FAILURES = 30
-
         while self.keep_running:
-            temp = self._read_line()
+            readings = self._read_all()
+            for sensor_id, temp_c in readings:
+                self.tc_updated.emit(sensor_id, temp_c)
 
-            if temp is not None:
-                consecutive_failures = 0
-                self.tc_updated.emit(self.sensor_id, temp)
-            else:
-                consecutive_failures += 1
-                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                    self.tc_error.emit(
-                        self.sensor_id,
-                        f"No data for {consecutive_failures} consecutive reads",
-                    )
-                    consecutive_failures = 0   # Reset — keep trying; don't exit
+            elapsed = 0
+            while elapsed < ENV_POLL_MS and self.keep_running:
+                self.msleep(200)
+                elapsed += 200
 
-            # Allow keep_running check without blocking when serial is silent
-            # (readline already blocks up to TC_SERIAL_TIMEOUT_S; no extra sleep needed)
-
-        # Clean shutdown
-        if self._serial and self._serial.is_open:
-            self._serial.close()
+        if self._client:
+            self._client.close()

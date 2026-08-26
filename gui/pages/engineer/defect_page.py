@@ -4,9 +4,18 @@ gui/pages/engineer/defect_page.py — Live defect table + thickness heatmap.
 A "defect" is any profile whose engine quality flag is FAIL (outside
 TARGET_THICKNESS_MM ± THICKNESS_TOLERANCE_MM), or any individual section
 within a profile whose thickness misses tolerance.
+
+Heatmap redraw throttling
+--------------------------
+`ThicknessHeatmap.add_profile()` is cheap (just records data), but its
+`redraw()` rebuilds a full numpy image and re-uploads it to pyqtgraph —
+too expensive to do on every single incoming profile at high acquisition
+rates. `on_metrics_updated` still records every profile (no data lost),
+but the actual repaint is driven by a fixed-rate QTimer instead, the same
+decoupling pattern used on the operator page.
 """
 
-from PySide6.QtCore import Slot, Qt
+from PySide6.QtCore import Slot, Qt, QTimer
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
     QTableWidgetItem, QPushButton, QHeaderView, QSplitter,
@@ -17,11 +26,17 @@ from gui.widgets.thickness_heatmap import ThicknessHeatmap
 
 
 class DefectPage(QWidget):
+    # Heatmap redraw cadence — a full image rebuild is heavier than a line
+    # plot update, so this is kept a bit more modest than the 25 Hz used
+    # for the operator page's plots.
+    _HEATMAP_REDRAW_INTERVAL_MS = 100  # 10 Hz
+
     def __init__(self, parent=None):
         super().__init__(parent)
 
         self._profile_idx = -1
         self._defect_rows = []  # kept for export by ReportsPage
+        self._heatmap_dirty = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -56,11 +71,18 @@ class DefectPage(QWidget):
         splitter.setStretchFactor(1, 1)
         layout.addWidget(splitter)
 
+        # ── Heatmap redraw timer: decouples repaint from acquisition rate ──
+        self._heatmap_timer = QTimer(self)
+        self._heatmap_timer.setInterval(self._HEATMAP_REDRAW_INTERVAL_MS)
+        self._heatmap_timer.timeout.connect(self._on_heatmap_tick)
+        self._heatmap_timer.start()
+
     @Slot(float, float, bool, list, list, list, list, list, list, float)
     def on_metrics_updated(self, thickness, length, quality_pass,
                             xt, zt, xb, zb, zt_display, sections, sheet_tilt_deg):
         self._profile_idx += 1
         self.heatmap.add_profile(length, sections)
+        self._heatmap_dirty = True
 
         if quality_pass:
             return
@@ -80,6 +102,12 @@ class DefectPage(QWidget):
         self._append_row(row)
         self.summary_label.setText(f"{len(self._defect_rows)} defect(s) recorded")
 
+    def _on_heatmap_tick(self):
+        if not self._heatmap_dirty:
+            return
+        self._heatmap_dirty = False
+        self.heatmap.redraw()
+
     def _append_row(self, row):
         r = self.table.rowCount()
         self.table.insertRow(r)
@@ -97,6 +125,7 @@ class DefectPage(QWidget):
     def reset(self):
         self._profile_idx = -1
         self._defect_rows.clear()
+        self._heatmap_dirty = False
         self.table.setRowCount(0)
         self.summary_label.setText("0 defects recorded")
         self.heatmap.reset()

@@ -1,5 +1,13 @@
 """
 gui/widgets/thickness_heatmap.py -- Thickness heatmap (light theme).
+
+`add_profile()` is called on every incoming profile and must stay cheap:
+it only records the profile's data. The actual image repaint (rebuilding
+the full numpy array + re-uploading it to the GPU/backing image) is a
+comparatively expensive operation that grows with how many profiles have
+been recorded, so it now lives in a separate `redraw()` method that the
+caller is expected to invoke at a throttled rate (see gui/pages/engineer/
+defect_page.py) instead of on every single profile.
 """
 
 from collections import deque
@@ -24,7 +32,8 @@ class ThicknessHeatmap(QWidget):
     Heatmap: thickness (color) vs sheet width (rows) vs sheet length (columns).
 
     Public methods:
-        add_profile(length, sections)
+        add_profile(length, sections) : record one profile's data (cheap)
+        redraw()                      : repaint the image from recorded data
         reset()
     """
 
@@ -91,10 +100,12 @@ class ThicknessHeatmap(QWidget):
             ax.setTextPen(pg.mkPen(color=_AXIS_FG))
 
     def add_profile(self, length, sections):
+        """Record one profile's data. Cheap — does not repaint the image.
+        Call `redraw()` separately (e.g. from a throttled timer) to update
+        what's on screen."""
         if not sections:
             return
-        num_sections       = config_store.get("NUM_SECTIONS")
-        roi_half_width_mm  = config_store.get("ROI_HALF_WIDTH_MM")
+        num_sections = config_store.get("NUM_SECTIONS")
 
         col = [float("nan")] * num_sections
         for s in sections:
@@ -104,6 +115,11 @@ class ThicknessHeatmap(QWidget):
 
         self._length.append(length)
         self._thickness_columns.append(col)
+
+    def redraw(self):
+        """Repaint the heatmap image from whatever has been recorded so far."""
+        num_sections      = config_store.get("NUM_SECTIONS")
+        roi_half_width_mm = config_store.get("ROI_HALF_WIDTH_MM")
         self._redraw(num_sections, roi_half_width_mm)
 
     def _redraw(self, num_sections, roi_half_width_mm):

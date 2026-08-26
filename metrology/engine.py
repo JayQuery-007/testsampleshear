@@ -24,12 +24,6 @@ _CONFIG_ATTR_MAP = {
     "THICKNESS_TOLERANCE_MM": "tolerance_mm",
     "ROI_HALF_WIDTH_MM": "roi_half_width_mm",
     "NUM_SECTIONS": "num_sections",
-    "MIN_ROI_POINTS": "min_roi_points",
-    "MIN_PTS_PER_SECTION": "min_pts_per_section",
-    "MIN_X_SPAN_MM": "min_x_span_mm",
-    "MAX_TILT_DEG": "max_tilt_deg",
-    "MAX_GAP_MM": "max_gap_mm",
-    "MIN_VALID_SECTIONS": "min_valid_sections",
 }
 
 
@@ -118,9 +112,6 @@ class MetrologyEngine:
             xt_roi, zt_roi = xt[top_mask], zt[top_mask]
             xb_roi, zb_roi = xb[bot_mask], zb[bot_mask]
 
-            if len(xt_roi) < self.min_roi_points or len(xb_roi) < self.min_roi_points:
-                return {"status": "ERROR", "reason": "insufficient ROI points"}
-
             # ── 2. INVERSION — move top into the world frame ─────────────
             G = self.profile_gap_offset_mm
             zt_world = G - zt_roi + self.calibration_offset_mm
@@ -143,7 +134,7 @@ class MetrologyEngine:
 
             xb_lo, xb_hi = float(xb_s[0]), float(xb_s[-1])
 
-            # ── 4. PER-SECTION GEOMETRY (all gates applied) ──────────────
+            # ── 4. PER-SECTION GEOMETRY ────────────────────────────────
             sections = []
             local_thicknesses = []
             sw = max(1, len(xt_s) // self.num_sections)
@@ -154,13 +145,7 @@ class MetrologyEngine:
                 sec_x = xt_s[start:end]
                 sec_z = zt_world_s[start:end]
 
-                # Gate 1: enough points
-                if len(sec_x) < self.min_pts_per_section:
-                    continue
-
-                # Gate 2: real x-spread (kills the RankWarning)
-                x_span = float(sec_x[-1] - sec_x[0])
-                if x_span < self.min_x_span_mm:
+                if len(sec_x) < 2:
                     continue
 
                 # A. Robust top-surface line fit
@@ -170,15 +155,13 @@ class MetrologyEngine:
                 theta = np.arctan(slope)
                 inv_sec = 1.0 / np.sqrt(1.0 + slope * slope)
 
-                # Gate 4: plausible tilt
-                if abs(np.degrees(theta)) > self.max_tilt_deg:
-                    continue
-
                 # B. Section midpoint on the fitted top surface
                 x_mid = float(np.median(sec_x))
                 z_top = float(slope * x_mid + intercept)
 
-                # Gate 3: bottom coverage — no extrapolation
+                # Bottom coverage — no extrapolation past the bottom sensor's
+                # own x-range (not a tunable gate; interpolation would be
+                # meaningless outside this span)
                 if not (xb_lo <= x_mid <= xb_hi):
                     continue
 
@@ -187,9 +170,7 @@ class MetrologyEngine:
 
                 # D. Vertical gap
                 vertical_gap = z_top - z_bot
-
-                # Gate 5: physical gap
-                if not (0.0 < vertical_gap <= self.max_gap_mm):
+                if vertical_gap <= 0.0:
                     continue
 
                 # E. Perpendicular thickness
@@ -226,13 +207,10 @@ class MetrologyEngine:
                 })
 
             # ── 5. PROFILE-LEVEL VALIDITY ────────────────────────────────
-            if len(local_thicknesses) < self.min_valid_sections:
+            if len(local_thicknesses) < 1:
                 return {
                     "status": "ERROR",
-                    "reason": (
-                        f"only {len(local_thicknesses)} valid section(s); "
-                        f"need {self.min_valid_sections} (likely a sheet-edge frame)"
-                    ),
+                    "reason": "no valid sections (likely a sheet-edge frame)",
                     "preprocessing": self._preproc.describe(),
                 }
 

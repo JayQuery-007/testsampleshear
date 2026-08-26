@@ -22,13 +22,33 @@ Structure
       Sheet Thickness History table  (one row per completed sheet)
 
     Tab 2 — (reserved / future)
+
+Per-profile throttling
+-----------------------
+`on_metrics_updated` used to recompute the running mean/stdev over the
+*entire* sheet-so-far with `statistics.mean`/`statistics.stdev` (which use
+exact Fraction arithmetic internally — slow, and O(n) per call, so O(n^2)
+over a sheet) and insert a new table row, every single profile.
+
+Fix: the running mean/stdev are now maintained incrementally (Welford's
+algorithm — O(1) per profile, plain floats) instead of being recomputed
+from scratch. Every profile is still recorded and still gets its own table
+row (no data lost, one row per profile as before) — but new rows are
+queued and flushed to the table in batches on a fixed-rate QTimer instead
+of one at a time, with widget updates suspended during the batch, so the
+GUI thread isn't paying for N separate table relayouts per second.
+
+`on_counters_updated` also used to do 10 direct setText() calls (Profile/
+Encoder/Length/Tilt tiles) on every single profile. It now just caches the
+latest values, and the same fixed-rate timer that flushes the profile
+table applies them in one batch — no data lost, just painted less often.
 """
 
 import math
 import statistics as _st
 from datetime import datetime
 
-from PySide6.QtCore import Signal, Slot, Qt
+from PySide6.QtCore import Signal, Slot, Qt, QTimer
 from PySide6.QtGui import QFont, QColor
 from PySide6.QtWidgets import (
     QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
@@ -179,6 +199,12 @@ class AcquisitionPage(QWidget):
     start_clicked = Signal()
     stop_clicked  = Signal()
 
+    # Table-flush cadence for the per-profile Thickness Diagnostics table —
+    # decoupled from acquisition rate. Every profile is still queued and
+    # still gets its own row; this only controls how often the batch of
+    # queued rows is actually painted.
+    _TABLE_FLUSH_INTERVAL_MS = 100  # 10 Hz
+
     def __init__(self, parent=None):
         super().__init__(parent)
 
@@ -229,6 +255,25 @@ class AcquisitionPage(QWidget):
         self._prof_start: int | None = None
         self._session_thickness: list[float] = []
         self._last_tilt_deg: float | None = None  # None = never received
+
+        # ── Incremental running mean/stdev (Welford's algorithm) ──────────
+        # Replaces per-profile statistics.mean()/statistics.stdev() over the
+        # whole sheet-so-far (O(n) per call, Fraction-based — slow) with an
+        # O(1)-per-profile running update using plain floats.
+        self._run_count = 0
+        self._run_mean = 0.0
+        self._run_m2 = 0.0  # sum of squared differences from the running mean
+
+        # ── Pending rows for the per-profile table, flushed on a timer ────
+        self._pending_profile_rows: list[tuple] = []
+
+        # ── Latest counters_updated args, applied on the same timer tick ──
+        self._pending_counters: tuple | None = None
+
+        self._table_flush_timer = QTimer(self)
+        self._table_flush_timer.setInterval(self._TABLE_FLUSH_INTERVAL_MS)
+        self._table_flush_timer.timeout.connect(self._on_table_flush_tick)
+        self._table_flush_timer.start()
 
     # ─────────────────────────────────────────────────────────────────────
     # Tab builders
@@ -415,6 +460,11 @@ class AcquisitionPage(QWidget):
             lbl.setStyleSheet("font-size: 15px; font-weight: bold; color: #111827; padding-top: 2px;")
         self._prof_table.setRowCount(0)
         self._sheet_profile_thicknesses.clear()
+        self._pending_profile_rows.clear()
+        self._pending_counters = None
+        self._run_count = 0
+        self._run_mean = 0.0
+        self._run_m2 = 0.0
         self._refresh_profile_count()
 
     @Slot()
@@ -438,43 +488,82 @@ class AcquisitionPage(QWidget):
         sections: list,
         sheet_tilt_deg: float,
     ):
-        """Feeds Thickness Diagnostics tab — one row per profile, accumulates during sheet."""
+        """Feeds Thickness Diagnostics tab — one row per profile, accumulates during sheet.
+
+        Runs on every profile — kept O(1) via an incremental running mean/
+        stdev instead of recomputing over the whole sheet each time. The
+        table row is queued and flushed in batches by `_on_table_flush_tick`
+        rather than inserted (and repainted) immediately.
+        """
         self._sheet_profile_thicknesses.append(thickness)
         n = len(self._sheet_profile_thicknesses)
 
-        sheet_avg = _st.mean(self._sheet_profile_thicknesses)
-        sheet_std = _st.stdev(self._sheet_profile_thicknesses) if n >= 2 else 0.0
+        # Welford's online update — O(1), replaces statistics.mean/stdev.
+        self._run_count += 1
+        delta = thickness - self._run_mean
+        self._run_mean += delta / self._run_count
+        delta2 = thickness - self._run_mean
+        self._run_m2 += delta * delta2
+
+        sheet_avg = self._run_mean
+        sheet_std = math.sqrt(self._run_m2 / (self._run_count - 1)) if self._run_count >= 2 else 0.0
 
         sec_vals = [s["thickness"] for s in sections] if sections else [thickness]
         sec_std  = _st.stdev(sec_vals) if len(sec_vals) >= 2 else 0.0
         sec_min  = min(sec_vals)
         sec_max  = max(sec_vals)
 
+        self._pending_profile_rows.append((
+            n, thickness, sec_std, sec_min, sec_max, quality_pass,
+            sheet_avg, sheet_std, len(sec_vals),
+        ))
+
+    def _on_table_flush_tick(self):
+        """Flush queued profile rows to the table in one batch, then update
+        the live tiles from the most recent profile in the batch."""
+        if self._pending_counters is not None:
+            self._apply_counters(*self._pending_counters)
+            self._pending_counters = None
+
+        if not self._pending_profile_rows:
+            return
+
+        pending = self._pending_profile_rows
+        self._pending_profile_rows = []
+
+        self._prof_table.setUpdatesEnabled(False)
+        try:
+            for (n, thickness, sec_std, sec_min, sec_max, quality_pass,
+                 sheet_avg, sheet_std, sec_count) in pending:
+                self._prof_table.insertRow(0)
+                bg = _PASS_BG if quality_pass else _FAIL_BG
+                fg = _PASS_FG if quality_pass else _FAIL_FG
+                for c, val in enumerate([
+                    str(n),
+                    f"{thickness:.4f}",
+                    f"{sec_std:.4f}" if sec_count >= 2 else "—",
+                    f"{sec_min:.4f}",
+                    f"{sec_max:.4f}",
+                    "PASS" if quality_pass else "FAIL",
+                ]):
+                    item = _cell(val)
+                    item.setBackground(bg)
+                    if c == 5:
+                        item.setForeground(fg)
+                        font = item.font(); font.setBold(True); item.setFont(font)
+                    self._prof_table.setItem(0, c, item)
+        finally:
+            self._prof_table.setUpdatesEnabled(True)
+
+        # Live tiles reflect the most recent profile in this batch.
+        _, _, _, _, _, quality_pass, sheet_avg, sheet_std, _ = pending[-1]
         self._tv_avg.setText(f"{sheet_avg:.4f}")
-        self._tv_std.setText(f"{sheet_std:.4f}" if n >= 2 else "—")
+        self._tv_std.setText(f"{sheet_std:.4f}" if self._run_count >= 2 else "—")
         colour = "#16A34A" if quality_pass else "#DC2626"
         self._tv_quality.setText("PASS" if quality_pass else "FAIL")
         self._tv_quality.setStyleSheet(
             f"font-size: 15px; font-weight: bold; color: {colour}; padding-top: 2px;"
         )
-
-        self._prof_table.insertRow(0)
-        bg = _PASS_BG if quality_pass else _FAIL_BG
-        fg = _PASS_FG if quality_pass else _FAIL_FG
-        for c, val in enumerate([
-            str(n),
-            f"{thickness:.4f}",
-            f"{sec_std:.4f}" if len(sec_vals) >= 2 else "—",
-            f"{sec_min:.4f}",
-            f"{sec_max:.4f}",
-            "PASS" if quality_pass else "FAIL",
-        ]):
-            item = _cell(val)
-            item.setBackground(bg)
-            if c == 5:
-                item.setForeground(fg)
-                font = item.font(); font.setBold(True); item.setFont(font)
-            self._prof_table.setItem(0, c, item)
 
     @Slot(int, int, int, int, float, float, float)
     def on_counters_updated(
@@ -487,10 +576,26 @@ class AcquisitionPage(QWidget):
         true_length_mm: float,
         tilt_deg: float,
     ):
+        """Runs on every profile. Kept O(1): just caches the latest values —
+        the 10 setText() calls (each with layout/paint cost) are applied in
+        a batch by the same fixed-rate timer that flushes the profile table,
+        instead of running unthrottled on every single profile.
+        """
         self._enc_start  = encoder_start
         self._prof_start = profile_start
+        # display_tilt_deg is computed from true/naive ratio so always reflects
+        # the actual correction angle, not the edge-column tracker state.
         self._last_tilt_deg = tilt_deg  # cache latest value
 
+        self._pending_counters = (
+            profile_start, profile_now, encoder_start, encoder_now,
+            naive_length_mm, true_length_mm, tilt_deg,
+        )
+
+    def _apply_counters(
+        self, profile_start, profile_now, encoder_start, encoder_now,
+        naive_length_mm, true_length_mm, tilt_deg,
+    ):
         self._v_prof_start.setText(str(profile_start))
         self._v_prof_now.setText(str(profile_now))
         self._v_prof_end.setText("—")
@@ -504,9 +609,6 @@ class AcquisitionPage(QWidget):
         self._v_len_naive.setText(f"{naive_length_mm:.1f}" if naive_length_mm > 0 else "—")
         self._v_len_true.setText(f"{true_length_mm:.1f}" if true_length_mm > 0 else "—")
 
-        # display_tilt_deg is computed from true/naive ratio so always reflects
-        # the actual correction angle, not the edge-column tracker state.
-        self._last_tilt_deg = tilt_deg
         self._v_tilt.setText(f"{tilt_deg:.2f}°")
 
     @Slot(int, int, int, int, int, float, float, float, float, bool)
@@ -523,6 +625,10 @@ class AcquisitionPage(QWidget):
         avg_thickness: float,
         passed: bool,
     ):
+        # Flush any rows still queued for the sheet that just finished,
+        # before resetting for the next one.
+        self._on_table_flush_tick()
+
         self._v_prof_end.setText(str(profile_end))
         self._v_enc_end.setText(str(encoder_end))
         self._v_delta_prof.setText(str(profile_end - profile_start))
@@ -539,6 +645,9 @@ class AcquisitionPage(QWidget):
         self._append_thick_row(sheet_no, avg_thickness, passed)
         self._prof_table.setRowCount(0)
         self._sheet_profile_thicknesses.clear()
+        self._run_count = 0
+        self._run_mean = 0.0
+        self._run_m2 = 0.0
         for lbl in (self._tv_avg, self._tv_std, self._tv_quality):
             lbl.setText("—")
             lbl.setStyleSheet("font-size: 15px; font-weight: bold; color: #111827; padding-top: 2px;")

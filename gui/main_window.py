@@ -22,21 +22,22 @@ from PySide6.QtWidgets import (
 
 from config.constants import (
     WINDOW_TITLE, WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT,
-    TC_SENSORS, TC_BAUDRATE,
+    TC_SENSORS, TC_MODBUS_PORT, TC_MODBUS_SLAVE_ID, TC_MODBUS_BAUDRATE,
 )
 from gui.widgets.topbar import TopBar
 from gui.pages.operator_page import OperatorPage
 from gui.pages.engineer_page import EngineerPage
 from gui.dialogs.login_dialog import LoginDialog
 from services.acquisition import LiveHardwareWorker
-from services.environment_worker import EnvironmentWorker, ThermocoupleWorker
+from services.environment_worker import EnvironmentWorker, ModbusThermocoupleWorker
 from services.alert_manager import AlertManager
 from services.sheet_store import SheetStore
 
 # Each entry: (sensor_id, port, slave_address)
 # Remove any sensor that is not physically connected to avoid port conflicts.
 ENV_SENSORS = [
-    ("ENV_2", "COM8", 1),
+    ("ENV_1", "COM11", 1),
+    ("ENV_2", "COM8",  1),
 ]
 
 
@@ -143,26 +144,22 @@ class DimensionWorkstation(QMainWindow):
             worker.start()
             self.env_threads.append(worker)
 
-        # ── Thermocouple workers ──────────────────────────────────────────
-        for sid, port, enabled in TC_SENSORS:
-            if not enabled:
-                continue
-            try:
-                tc_worker = ThermocoupleWorker(
-                    sensor_id=sid,
-                    port=port,
-                    baudrate=TC_BAUDRATE,
-                )
-            except Exception as exc:
-                print(f"[TC] Failed to create worker for {sid}: {exc}")
-                continue
-
+        # ── Thermocouple worker (single Modbus RTU thread for all TCs) ───
+        try:
+            tc_worker = ModbusThermocoupleWorker(
+                port=TC_MODBUS_PORT,
+                slave_id=TC_MODBUS_SLAVE_ID,
+                baudrate=TC_MODBUS_BAUDRATE,
+                sensors=TC_SENSORS,
+            )
             tc_worker.tc_updated.connect(self.engineer_page.on_tc_updated)
             tc_worker.tc_error.connect(self.engineer_page.on_tc_error)
-
             tc_worker.start()
             self.env_threads.append(tc_worker)
-            print(f"[TC] Started {sid} on {port}")
+            print(f"[TC] Modbus worker started on {TC_MODBUS_PORT} "
+                  f"(slave {TC_MODBUS_SLAVE_ID}, {len(TC_SENSORS)} channels)")
+        except Exception as exc:
+            print(f"[TC] Failed to create Modbus worker: {exc}")
 
     # ── Inspection control ────────────────────────────────────────────────
 
@@ -191,9 +188,6 @@ class DimensionWorkstation(QMainWindow):
         # ── Engineer Acquisition page — live boundary tiles + history table ──
         self.hardware_thread.counters_updated.connect(
             self.engineer_page.acquisition_page.on_counters_updated
-        )
-        self.hardware_thread.metrics_updated.connect(
-            self.engineer_page.acquisition_page.on_metrics_updated
         )
         self.hardware_thread.metrics_updated.connect(
             self.engineer_page.acquisition_page.on_metrics_updated

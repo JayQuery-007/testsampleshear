@@ -24,7 +24,7 @@ import subprocess
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QDate, Slot
+from PySide6.QtCore import Qt, QDate, Slot, QTimer
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
     QFileDialog, QMessageBox, QGroupBox, QFormLayout, QDialog,
@@ -75,6 +75,11 @@ def _parse_shift_defs():
 
 
 class ReportsPage(QWidget):
+    # Session-summary refresh cadence — decoupled from acquisition rate so
+    # a fast-arriving stream of profiles doesn't re-run the O(n) summary
+    # scan (pass/fail counts over the whole session) on every single one.
+    _SUMMARY_REFRESH_INTERVAL_MS = 200  # 5 Hz — plenty for a text label
+
     def __init__(self, defect_page=None, parent=None):
         super().__init__(parent)
         self._defect_page = defect_page
@@ -85,6 +90,7 @@ class ReportsPage(QWidget):
         self._session_start_dt: datetime | None = None
         self._session_end_dt: datetime | None = None
         self._last_saved_dir: Path | None = None
+        self._summary_dirty = False
 
         # ── Logger (retention sweep runs on construction) ─────────────────
         logs_root = config_store.get("LOGS_DIR", _DEFAULT_LOGS_DIR)
@@ -97,6 +103,12 @@ class ReportsPage(QWidget):
         )
 
         self._build_ui(logs_root, retention_days)
+
+        # ── Summary refresh timer: decouples refresh from acquisition rate ──
+        self._summary_timer = QTimer(self)
+        self._summary_timer.setInterval(self._SUMMARY_REFRESH_INTERVAL_MS)
+        self._summary_timer.timeout.connect(self._on_summary_tick)
+        self._summary_timer.start()
 
     # ══════════════════════════════════════════════════════════════════════
     # UI BUILD
@@ -578,6 +590,12 @@ class ReportsPage(QWidget):
             "sections": sections,
         }
         self._profiles.append(rec)
+        self._summary_dirty = True
+
+    def _on_summary_tick(self):
+        if not self._summary_dirty:
+            return
+        self._summary_dirty = False
         self._refresh_summary()
 
     @Slot(float, float)
@@ -631,6 +649,7 @@ class ReportsPage(QWidget):
         self._env_samples.clear()
         self._session_start_dt = datetime.now()
         self._session_end_dt = None
+        self._summary_dirty = False
         self._refresh_summary()
         self.env_status_label.setText("No environment samples this session.")
 

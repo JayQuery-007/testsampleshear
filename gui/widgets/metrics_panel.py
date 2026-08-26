@@ -7,12 +7,20 @@ Layout (top to bottom):
   THICKNESS
   AVG THICKNESS (range)
   LENGTH (naive: delta_profile × mm_per_profile)
+  TILT ANGLE
   PASS / FAIL quality badge
   2×2 button grid  [Start] [Stop]
                    [Clear] [Engineer]
   ──────────────────────────────────
   ACTIVE ALERTS
   <alert list>
+
+`val_tilt` was added because gui/pages/operator_page.py calls
+`self.metrics.val_tilt.setText(...)` on every profile to show the sheet's
+tilt angle, but this widget never defined that attribute — it was raising
+an AttributeError on every single profile (100-200x/sec), which is
+expensive on its own (exception handling + console traceback spam) quite
+apart from the tilt reading never actually being visible.
 """
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -89,6 +97,9 @@ class MetricsPanel(QWidget):
 
         # ── LENGTH ───────────────────────────────────────────────────────
         self.val_length = self._metric_card("LENGTH", "—", v, pt=17)
+
+        # ── TILT ANGLE ───────────────────────────────────────────────────
+        self.val_tilt = self._metric_card("TILT ANGLE", "—", v, pt=17)
 
         # ── QUALITY ──────────────────────────────────────────────────────
         qual_card = QWidget()
@@ -185,6 +196,7 @@ class MetricsPanel(QWidget):
         self.val_avg_thickness.setText("—")
         self.avg_thick_details.setText("Profile: — | Length: —")
         self.val_length.setText("—")
+        self.val_tilt.setText("—")
         self.val_quality.setText("WAITING")
         self.val_quality.setStyleSheet(
             "font-size: 15px; font-weight: bold; color: #5A7184;"

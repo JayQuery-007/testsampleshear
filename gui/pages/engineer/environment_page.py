@@ -26,27 +26,32 @@ from PySide6.QtWidgets import (
     QLabel, QFrame,
 )
 
-from config.constants import TC_SENSORS, TC_BAUDRATE
+from config.constants import (
+    TC_SENSORS, TC_MODBUS_PORT, TC_MODBUS_SLAVE_ID, TC_MODBUS_BAUDRATE
+)
 
 
 # ── XY-MD02 sensor registry ───────────────────────────────────────────────────
 # Add / remove entries here as sensors are commissioned.
 # Format: sensor_id -> {"label": str, "port": str, "slave": int}
 SENSOR_REGISTRY = {
-    # "ENV_1": {"label": "Machine Area – Sensor 1", "port": "COM4", "slave": 1},
-    "ENV_2": {"label": "Machine Area – Sensor 2", "port": "COM8", "slave": 1},
+    "ENV_1": {"label": "Machine Area – Sensor 1", "port": "COM11", "slave": 1},
+    "ENV_2": {"label": "Machine Area – Sensor 2", "port": "COM8",  "slave": 1},
 }
 
 # ── Thermocouple registry (built from constants.py) ───────────────────────────
-# sensor_id -> {"label": str, "port": str, "baudrate": int, "enabled": bool}
+# TC_SENSORS format: (sensor_id, display_label, stm32_pin, register_index)
+# All TCs share the same Modbus port — port info shown on card is the shared port.
 TC_REGISTRY: dict[str, dict] = {
     sid: {
-        "label":    f"Thermocouple {i + 1}",
-        "port":     port,
-        "baudrate": TC_BAUDRATE,
-        "enabled":  enabled,
+        "label":    label,
+        "pin":      stm32_pin,
+        "port":     TC_MODBUS_PORT,
+        "slave":    TC_MODBUS_SLAVE_ID,
+        "baudrate": TC_MODBUS_BAUDRATE,
+        "reg_idx":  reg_idx,
     }
-    for i, (sid, port, enabled) in enumerate(TC_SENSORS)
+    for sid, label, stm32_pin, reg_idx in TC_SENSORS
 }
 
 
@@ -173,10 +178,7 @@ class _ThermocoupleCard(_CardBase):
 
     def __init__(self, sensor_id: str, meta: dict, parent=None):
         super().__init__(sensor_id, parent)
-        self._enabled = meta["enabled"]
-
-        dot_state = "off" if self._enabled else "disabled"
-        self._set_dot(dot_state)
+        self._set_dot("off")
 
         # ── Header ────────────────────────────────────────────────────────
         header = QHBoxLayout()
@@ -185,10 +187,8 @@ class _ThermocoupleCard(_CardBase):
         lbl_name = QLabel(meta["label"])
         lbl_name.setStyleSheet("font-size: 13px; font-weight: bold; color: #1a2332;")
 
-        if self._enabled:
-            port_text = f"{meta['port']}  ·  {meta['baudrate']} baud"
-        else:
-            port_text = "not connected"
+        # Show STM32 pin + shared COM port for context
+        port_text = f"STM32 {meta['pin']}  ·  {meta['port']}  ·  slave {meta['slave']}"
         lbl_port = QLabel(port_text)
         lbl_port.setStyleSheet("font-size: 11px; color: #8896a4;")
 
@@ -201,22 +201,11 @@ class _ThermocoupleCard(_CardBase):
         # ── Reading cell ──────────────────────────────────────────────────
         grid = QGridLayout()
         grid.setSpacing(8)
-        init_val = "—" if self._enabled else "N/A"
-        self.val_temp = self._make_value_cell("TEMPERATURE", init_val, "°C", grid, 0)
+        self.val_temp = self._make_value_cell("TEMPERATURE", "—", "°C", grid, 0)
         self._root.addLayout(grid)
-
-        if not self._enabled:
-            placeholder = QLabel("CONNECT WHEN HARDWARE ARRIVES")
-            placeholder.setStyleSheet(
-                "font-size: 10px; color: #8896a4; font-style: italic;"
-            )
-            self._root.addWidget(placeholder)
-        else:
-            self._root.addWidget(self.lbl_updated)
+        self._root.addWidget(self.lbl_updated)
 
     def update_reading(self, temp: float):
-        if not self._enabled:
-            return
         self._set_dot("on")
         self.val_temp.setText(f"{temp:.1f}")
         self.lbl_updated.setText(
@@ -224,8 +213,6 @@ class _ThermocoupleCard(_CardBase):
         )
 
     def mark_offline(self, msg: str = ""):
-        if not self._enabled:
-            return
         self._set_dot("off")
         self.val_temp.setText("ERR")
         suffix = f"  —  {msg}" if msg else ""

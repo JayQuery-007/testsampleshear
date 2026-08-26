@@ -460,10 +460,17 @@ class LiveHardwareWorker(QThread):
                         )
                     _sheet_frame_ix += 1
 
+                    # (was computing xt_l/zt_l/xb_l/zb_l twice each here —
+                    # doubled the numpy→list conversion cost every profile
+                    # for no reason; now computed once.)
                     xt_l = xt.tolist()
                     zt_l = zt.tolist()
                     xb_l = xb.tolist()
                     zb_l = zb.tolist()
+
+                    if profile_count <= 3:  # only print first few frames, avoid flooding
+                        print(f"[XT DEBUG] min={min(xt_l):.3f} max={max(xt_l):.3f} n={len(xt_l)} "
+                            f"sample={xt_l[:5]}")
 
                     self.raw_profiles_updated.emit(xt_l, zt_l, xb_l, zb_l)
 

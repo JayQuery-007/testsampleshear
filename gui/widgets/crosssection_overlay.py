@@ -56,7 +56,7 @@ class CrossSectionOverlay(QWidget):
                             color=_AXIS_FG, size="10pt")
         self.chart.showGrid(x=True, y=True, alpha=0.35)
         self.chart.setXRange(-26, 26)
-        self.chart.enableAutoRange(axis="y", enable=True)
+        self.chart.setYRange(120, 130)  # placeholder until first render() fits to real data
 
         # Surface curves
         self.curve_top = self.chart.plot(
@@ -120,6 +120,30 @@ class CrossSectionOverlay(QWidget):
         self.curve_bot.setData(xb, zb)
         self._render_section_overlay(sections)
         self.current_sections = sections
+        self._fit_view(xt_aligned, zt_display, xb, zb)
+
+    def _fit_view(self, xt_aligned, zt_display, xb, zb):
+        """
+        Explicitly range the plot to the actual surface-curve data, with a
+        small padding margin. We do NOT use scene-wide autoRange() here --
+        it fits every item in the scene (including the hidden tooltip
+        TextItem and per-section overlay items anchored near 0,0), which
+        was dragging the Y-axis down to include 0 even though the real
+        curve only spans a narrow band around the sheet's true Z-height.
+        """
+        all_x = list(xt_aligned) + list(xb)
+        all_z = list(zt_display) + list(zb)
+        if not all_x or not all_z:
+            return
+
+        x_lo, x_hi = min(all_x), max(all_x)
+        z_lo, z_hi = min(all_z), max(all_z)
+
+        x_pad = max((x_hi - x_lo) * 0.05, 1.0)
+        z_pad = max((z_hi - z_lo) * 0.15, 0.5)
+
+        self.chart.setXRange(x_lo - x_pad, x_hi + x_pad, padding=0)
+        self.chart.setYRange(z_lo - z_pad, z_hi + z_pad, padding=0)
 
     def clear(self):
         self.curve_top.setData([], [])
