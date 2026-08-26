@@ -43,7 +43,7 @@ IDLE_TIMEOUT_S = 3.0
 # METROLOGY: Physical Constants
 # =============================================================================
 
-PROFILE_GAP_OFFSET_MM = 249.0 # Physical distance between sensor faces
+PROFILE_GAP_OFFSET_MM = 245.9 # Physical distance between sensor faces
 CALIBRATION_OFFSET_MM = 0.0 # Fine-tuning offset for top sensor
 
 # Product Specification

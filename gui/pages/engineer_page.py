@@ -36,12 +36,14 @@ from gui.pages.engineer.reports_page import ReportsPage
 from gui.pages.engineer.configuration_page import ConfigurationPage
 from gui.pages.engineer.environment_page import EnvironmentPage
 from gui.pages.engineer.alerts_page import AlertsPage
+from gui.pages.engineer.demo_page import DemoPage
 from services.alert_manager import AlertManager
 
 
-# Indices for the two appended pages
+# Indices for the appended pages
 _ENV_IDX    = len(ENGINEER_PAGES)       # 7
 _ALERTS_IDX = len(ENGINEER_PAGES) + 1  # 8
+_DEMO_IDX   = len(ENGINEER_PAGES) + 2  # 9
 
 _EXTRA_PAGES = {
     _ENV_IDX: (
@@ -51,6 +53,11 @@ _EXTRA_PAGES = {
     _ALERTS_IDX: (
         "Alerts",
         "Active alarms across environment, thickness, length, tilt, and hardware.",
+    ),
+    _DEMO_IDX: (
+        "Demo",
+        "Upload a CAD (STEP) reference profile and compare it against a live "
+        "laser scan, stitched into 3D.",
     ),
 }
 
@@ -102,6 +109,7 @@ class EngineerPage(QWidget):
         nav_labels = [name for _, (name, _) in sorted(ENGINEER_PAGES.items())]
         nav_labels.append("Environment")
         nav_labels.append("Alerts")
+        nav_labels.append("Demo")
 
         for idx, name in enumerate(nav_labels):
             btn = QPushButton(name)
@@ -165,9 +173,12 @@ class EngineerPage(QWidget):
         self.configuration_page = ConfigurationPage()
         self.environment_page   = EnvironmentPage()
         self.alerts_page        = AlertsPage()
+        self.demo_page          = DemoPage()
 
         self.acquisition_page.start_clicked.connect(self.start_clicked.emit)
         self.acquisition_page.stop_clicked.connect(self.stop_clicked.emit)
+        self.demo_page.start_clicked.connect(self.start_clicked.emit)
+        self.demo_page.stop_clicked.connect(self.stop_clicked.emit)
 
         _page_map = {
             0: self.dashboard_page,
@@ -188,6 +199,7 @@ class EngineerPage(QWidget):
 
         self.engineer_stack.addWidget(self.environment_page)  # index 7
         self.engineer_stack.addWidget(self.alerts_page)       # index 8
+        self.engineer_stack.addWidget(self.demo_page)         # index 9
 
         workspace_layout.addWidget(self.engineer_stack)
         master_split.addWidget(right_workspace)
@@ -214,6 +226,9 @@ class EngineerPage(QWidget):
             thickness, length, quality_pass,
             xt, zt, xb, zb, zt_display, sections, sheet_tilt_deg)
         self.reports_page.on_metrics_updated(
+            thickness, length, quality_pass,
+            xt, zt, xb, zb, zt_display, sections, sheet_tilt_deg)
+        self.demo_page.on_metrics_updated(
             thickness, length, quality_pass,
             xt, zt, xb, zb, zt_display, sections, sheet_tilt_deg)
 
