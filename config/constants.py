@@ -43,8 +43,8 @@ IDLE_TIMEOUT_S = 3.0
 # METROLOGY: Physical Constants
 # =============================================================================
 
-PROFILE_GAP_OFFSET_MM = 249.02 # Physical distance between sensor faces
-CALIBRATION_OFFSET_MM = 0.001 # Fine-tuning offset for top sensor
+PROFILE_GAP_OFFSET_MM = 249.0 # Physical distance between sensor faces
+CALIBRATION_OFFSET_MM = 0.0 # Fine-tuning offset for top sensor
 
 # Product Specification
 TARGET_THICKNESS_MM = 2.81
@@ -93,8 +93,11 @@ LENGTH_TRACK_TOLERANCE_MM = 1.5
 # =============================================================================
 # AVERAGING & STATISTICS
 # =============================================================================
-
-EDGE_EXCLUSION_PERCENT = 6 # Exclude first/last 10% of profiles
+# Removed EDGE_EXCLUSION_PERCENT (Aug 2026): the reported/logged average
+# thickness is now always the plain mean of the operator-selected range on
+# the operator view's Length-vs-Thickness plot (defaults to the full sheet
+# when the operator hasn't dragged the range selector). See
+# gui/widgets/length_scatter.py and services/sheet_store.py.
 
 # =============================================================================
 # ENVIRONMENT SENSOR (XY-MD02 RS-485)

@@ -21,14 +21,27 @@ Lifecycle
 Record schema
 -------------
   {
-    "sheet_no":      int,        # 1-based, session-persistent
-    "timestamp_iso": str,        # ISO-8601 local time
-    "avg_thickness": float,      # mm
-    "length_mm":     float,      # mm
-    "num_profiles":  int,
-    "pass":          bool,       # thickness within tolerance
-    "tilt_deg":      float,      # populated by on_metrics_last if wired
+    "sheet_no":           int,        # 1-based, session-persistent
+    "timestamp_iso":      str,        # ISO-8601 local time
+    "avg_thickness":      float,      # mm
+    "length_mm":          float,      # mm
+    "num_profiles":       int,
+    "pass":               bool,       # thickness within tolerance
+    "tilt_deg":           float,      # populated by on_metrics_last if wired
+    "revised":            bool,       # True if this row came from
+                                       # revise_last_sheet_average (operator's
+                                       # selected-range commit) rather than
+                                       # the automatic scan-complete average
+    "avg_range_start_mm": float | "", # operator-selected range, only set
+    "avg_range_end_mm":   float | "", # when revised is True
   }
+
+A sheet_no can appear more than once in the CSV: the automatic row is
+written the instant the scan completes, and a further "revised" row is
+appended each time the operator commits a range selection for that sheet
+(revise_last_sheet_average). This is append-only by design — the newest
+row for a given sheet_no is the current/authoritative value; nothing on
+disk is ever overwritten.
 """
 
 import csv
@@ -59,6 +72,13 @@ class SheetStore(QObject):
     sheet_added        = Signal(int, dict)
     sheet_cleared      = Signal()
     sheet_count_changed = Signal(int)
+
+    # Aug 2026: emitted when the operator's selected range on the operator
+    # view's Length-vs-Thickness plot is committed as the sheet's official
+    # average (see revise_last_sheet_average). Same (sheet_no, record) shape
+    # as sheet_added — GUI consumers that display the latest average/pass
+    # value should treat this the same way, i.e. as an update to that sheet.
+    sheet_revised      = Signal(int, dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -100,13 +120,16 @@ class SheetStore(QObject):
         passed     = (target == 0.0) or (abs(avg_thickness - target) <= tolerance)
 
         record: dict = {
-            "sheet_no":      self._counter,
-            "timestamp_iso": datetime.now().isoformat(timespec="seconds"),
-            "avg_thickness": round(avg_thickness, 4),
-            "length_mm":     round(length, 2),
-            "num_profiles":  num_profiles,
-            "pass":          passed,
-            "tilt_deg":      round(self._last_tilt_deg, 3),
+            "sheet_no":            self._counter,
+            "timestamp_iso":       datetime.now().isoformat(timespec="seconds"),
+            "avg_thickness":       round(avg_thickness, 4),
+            "length_mm":           round(length, 2),
+            "num_profiles":        num_profiles,
+            "pass":                passed,
+            "tilt_deg":            round(self._last_tilt_deg, 3),
+            "revised":             False,
+            "avg_range_start_mm":  "",
+            "avg_range_end_mm":    "",
         }
 
         self._sheets.append(record)
@@ -114,6 +137,50 @@ class SheetStore(QObject):
 
         self.sheet_added.emit(self._counter, record)
         self.sheet_count_changed.emit(self._counter)
+
+    def revise_last_sheet_average(self, avg_thickness: float, x_min_mm: float, x_max_mm: float):
+        """
+        Aug 2026: replaces the automatic (plain full-sheet) average for the
+        MOST RECENTLY completed sheet with the average over the operator's
+        selected range on the operator view's Length-vs-Thickness plot.
+
+        Wired from OperatorPage.avg_region_committed, which only fires once
+        the operator finishes dragging the range selector (not on every
+        intermediate move).
+
+        Appends a NEW row rather than mutating the original CSV row in
+        place — this keeps the factory audit trail intact (every value ever
+        reported for a sheet stays on disk) while still making the revised
+        value the one that downstream readers (Dashboard, Reports history)
+        should treat as authoritative: they take the newest row per
+        sheet_no as its current value.
+
+        No-ops if no sheet has completed yet in this session.
+        """
+        if not self._sheets:
+            return
+
+        base = self._sheets[-1]
+        sheet_no = base["sheet_no"]
+
+        target    = float(config_store.get("TARGET_THICKNESS_MM") or 0.0)
+        tolerance = float(config_store.get("THICKNESS_TOLERANCE_MM") or 0.05)
+        passed    = (target == 0.0) or (abs(avg_thickness - target) <= tolerance)
+
+        record: dict = {
+            **base,
+            "timestamp_iso":        datetime.now().isoformat(timespec="seconds"),
+            "avg_thickness":        round(avg_thickness, 4),
+            "pass":                 passed,
+            "revised":              True,
+            "avg_range_start_mm":   round(x_min_mm, 2),
+            "avg_range_end_mm":     round(x_max_mm, 2),
+        }
+
+        self._sheets.append(record)
+        self._append_csv(record)
+
+        self.sheet_revised.emit(sheet_no, record)
 
     @Slot(float, float, bool, list, list, list, list, list, list, float)
     def on_metrics_updated(self, thickness, length, quality_pass,
@@ -153,6 +220,7 @@ class SheetStore(QObject):
         _FIELDS = [
             "sheet_no", "timestamp_iso", "avg_thickness",
             "length_mm", "num_profiles", "pass", "tilt_deg",
+            "revised", "avg_range_start_mm", "avg_range_end_mm",
         ]
 
         write_header = not csv_path.exists()

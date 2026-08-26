@@ -53,6 +53,14 @@ class OperatorPage(QWidget):
     clear_clicked = Signal()
     engineer_login_clicked = Signal()
 
+    # Aug 2026: emitted once the operator finishes dragging the Length-vs-
+    # Thickness range selector (mouse released, not on every intermediate
+    # move). (avg_thickness, x_min_mm, x_max_mm) — main_window wires this to
+    # SheetStore.revise_last_sheet_average() so the operator's chosen range
+    # becomes the sheet's officially logged average, replacing the old
+    # automatic edge-exclusion calculation.
+    avg_region_committed = Signal(float, float, float)
+
     # Plot redraw cadence — decoupled from acquisition rate (see module docstring).
     _RENDER_INTERVAL_MS = 40  # ~25 Hz
 
@@ -94,6 +102,7 @@ class OperatorPage(QWidget):
         self.length_plot = LengthThicknessPlot()
         self.length_plot.point_clicked.connect(self._on_point_clicked)
         self.length_plot.region_changed.connect(self._on_region_changed)
+        self.length_plot.region_committed.connect(self._on_region_committed)
         splitter.addWidget(self.length_plot)
 
         # Cross-section overlay
@@ -219,20 +228,27 @@ class OperatorPage(QWidget):
         # Render selected profile's cross-section
         self.crosssection.render(p["xt"], p["zt_display"], p["xb"], p["zb"], p["sections"])
 
-    def _on_region_changed(self, x_min: float, x_max: float):
-        """Handle draggable region change — recalc avg thickness in range."""
+    def _range_avg(self, x_min: float, x_max: float):
+        """Shared by _on_region_changed (live preview) and _on_region_committed
+        (the value actually reported/logged). Returns (avg, selected_profiles)
+        or (None, []) if nothing falls in range."""
         if not self._all_profiles:
-            return
-
+            return None, []
         selected = [p for p in self._all_profiles if x_min <= p["y_mm"] <= x_max]
-
         if not selected:
+            return None, []
+        thicknesses = [p["thickness"] for p in selected]
+        return sum(thicknesses) / len(thicknesses), selected
+
+    def _on_region_changed(self, x_min: float, x_max: float):
+        """Live preview while dragging — updates the on-screen numbers only."""
+        avg, selected = self._range_avg(x_min, x_max)
+
+        if avg is None:
             self.metrics.val_avg_thickness.setText("—")
             self.metrics.avg_thick_details.setText("Profile: — | Length: —")
             return
 
-        thicknesses = [p["thickness"] for p in selected]
-        avg = sum(thicknesses) / len(thicknesses)
         start_idx = selected[0]["profile_idx"]
         end_idx = selected[-1]["profile_idx"]
         count = len(selected)
@@ -244,6 +260,13 @@ class OperatorPage(QWidget):
         self.metrics.avg_thick_details.setText(
             f"Profile: {profile_range}  |  Length: {length_range}"
         )
+
+    def _on_region_committed(self, x_min: float, x_max: float):
+        """Operator finished dragging — this is the value that should be
+        reported/logged for the sheet, so also broadcast it upward."""
+        avg, _selected = self._range_avg(x_min, x_max)
+        if avg is not None:
+            self.avg_region_committed.emit(avg, x_min, x_max)
 
     def _on_clear(self):
         """Reset all data and displays."""

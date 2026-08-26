@@ -63,11 +63,10 @@ class ProcessingPage(ConfigPageBase):
         self.bind_int(f, "Section label frequency (every Nth)", "SECTION_LABEL_FREQ", minimum=1, maximum=50)
 
         # ── Averaging & statistics ────────────────────────────────────────
-        f = self.add_section(
-            "Averaging & Statistics",
-            "Applied when a scan completes to compute the reported average thickness.",
-        )
-        self.bind_int(f, "Edge exclusion", "EDGE_EXCLUSION_PERCENT", minimum=0, maximum=49, suffix=" %")
+        # Removed (Aug 2026): edge-exclusion averaging is gone. The reported
+        # average thickness is now always the plain mean of the operator
+        # view's selected range on the Length-vs-Thickness plot (full sheet
+        # by default) — nothing to configure here anymore.
 
         # ── Scanner timing ────────────────────────────────────────────────
         f = self.add_section(

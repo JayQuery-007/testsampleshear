@@ -20,15 +20,43 @@ class LengthThicknessPlot(QWidget):
     Scatter plot: thickness along sheet length, draggable range for avg.
 
     Signals:
-        point_clicked(int)             : profile index clicked
-        region_changed(float, float)   : drag region (x_min, x_max)
+        point_clicked(int)              : profile index clicked
+        region_changed(float, float)    : live region update, fires continuously
+                                           while the operator is dragging (or once
+                                           per redraw tick, before Aug 2026 — see
+                                           _following below)
+        region_committed(float, float)  : the operator finished a drag (mouse
+                                           released) — this is the signal to treat
+                                           as "the operator picked this range",
+                                           e.g. to commit it as the sheet's
+                                           official average.
+
+    `_following`
+    ------------
+    Aug 2026 fix: set_data() used to call avg_region.setRegion(...) on every
+    redraw tick (~25 Hz) to keep the selector's right edge tracking the growing
+    sheet length. That programmatic setRegion() call fired sigRegionChanged
+    exactly like a real user drag would, so:
+      1. The GUI recomputed the selection average from scratch, filtering the
+         (unbounded, ever-growing) profile list, ~25x/second, even when nobody
+         had touched the selector.
+      2. If an operator actually dragged the selector mid-scan, the very next
+         tick would silently snap it back to full-width — their selection was
+         being overwritten every 40ms and never actually stuck.
+    Fix: the programmatic setRegion() call in set_data() is now wrapped in
+    blockSignals(), so it never triggers _on_region_changed. Only a genuine
+    user drag reaches _on_region_changed, which then sets _following=False so
+    set_data() stops auto-extending the selector and leaves the operator's
+    chosen range alone. _following resets to True on clear() (new sheet).
     """
 
-    point_clicked  = Signal(int)
-    region_changed = Signal(float, float)
+    point_clicked     = Signal(int)
+    region_changed    = Signal(float, float)
+    region_committed  = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._following = True   # True = selector auto-tracks full sheet length
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -70,6 +98,7 @@ class LengthThicknessPlot(QWidget):
         for line in self.avg_region.lines:
             line.setPen(border_pen)
         self.avg_region.sigRegionChanged.connect(self._on_region_changed)
+        self.avg_region.sigRegionChangeFinished.connect(self._on_region_committed)
         self.plot.addItem(self.avg_region)
 
         v.addWidget(self.plot)
@@ -90,9 +119,13 @@ class LengthThicknessPlot(QWidget):
     def set_data(self, y_positions, thicknesses):
         self.scatter.setData(y_positions, thicknesses)
         self.line.setData(y_positions, thicknesses)
-        if y_positions:
+        if y_positions and self._following:
             lo, _ = self.avg_region.getRegion()
+            # Blocked so this programmatic auto-extend never triggers
+            # _on_region_changed / _on_region_committed — see class docstring.
+            self.avg_region.blockSignals(True)
             self.avg_region.setRegion([lo, y_positions[-1]])
+            self.avg_region.blockSignals(False)
 
     def get_region(self):
         return self.avg_region.getRegion()
@@ -100,7 +133,10 @@ class LengthThicknessPlot(QWidget):
     def clear(self):
         self.scatter.setData([], [])
         self.line.setData([], [])
+        self._following = True
+        self.avg_region.blockSignals(True)
         self.avg_region.setRegion([0, 1])
+        self.avg_region.blockSignals(False)
 
     # ------------------------------------------------------------------ slots
 
@@ -109,5 +145,14 @@ class LengthThicknessPlot(QWidget):
             self.point_clicked.emit(int(points[0].index()))
 
     def _on_region_changed(self):
+        # Only reachable from a genuine user drag now (see class docstring) —
+        # stop auto-following so the next redraw tick doesn't snap the
+        # selector back to full width mid-drag.
+        self._following = False
         x_min, x_max = self.avg_region.getRegion()
         self.region_changed.emit(float(x_min), float(x_max))
+
+    def _on_region_committed(self):
+        """Fires once when the operator releases the drag handle."""
+        x_min, x_max = self.avg_region.getRegion()
+        self.region_committed.emit(float(x_min), float(x_max))

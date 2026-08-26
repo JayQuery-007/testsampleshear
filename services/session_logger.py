@@ -287,8 +287,9 @@ class SessionLogger:
                 "n_fail": int(float(summary.get("n_fail", 0) or 0)),
                 "pass_rate_pct": float(summary.get("pass_rate_pct", 0.0) or 0.0),
                 "avg_thickness_mm": float(
-                    summary.get("avg_thickness_mm_edge_excluded",
-                                summary.get("avg_thickness_mm_all", 0.0)) or 0.0
+                    summary.get("avg_thickness_mm_selected",
+                                summary.get("avg_thickness_mm_edge_excluded",  # older sessions, pre-Aug-2026
+                                summary.get("avg_thickness_mm_all", 0.0))) or 0.0
                 ),
                 "final_length_mm": float(summary.get("final_true_length_mm", 0.0) or 0.0),
                 "has_summary": bool(summary),
@@ -435,12 +436,6 @@ class SessionLogger:
         thicknesses = [p.get("thickness", 0.0) for p in profiles]
         pass_count = sum(1 for p in profiles if p.get("quality_pass"))
 
-        # Edge-excluded average (matches services/acquisition.py logic)
-        edge_pct = float(session_data.get("edge_exclusion_percent", 10))
-        edge_n = max(1, int(n * edge_pct / 100.0))
-        middle = thicknesses[edge_n:n - edge_n] or thicknesses
-        avg_edge_excluded = sum(middle) / len(middle)
-
         avg_all = sum(thicknesses) / n
         var = sum((t - avg_all) ** 2 for t in thicknesses) / n
         std = var ** 0.5
@@ -458,6 +453,26 @@ class SessionLogger:
         y_first = profiles[0].get("y_mm", 0.0)
         y_last = profiles[-1].get("y_mm", 0.0)
 
+        # Operator-selected range (Aug 2026, replaces edge-exclusion):
+        # mirrors gui/pages/operator_page.py's _on_region_changed — the
+        # official/reported average is whatever range the operator dragged
+        # the Length-vs-Thickness plot's selector to, in sheet-length (y_mm)
+        # terms. Falls back to the full sheet (avg_all, full y_first-y_last
+        # span) when no selection was recorded — e.g. older sessions or an
+        # export taken before any manual range adjustment.
+        selected_range = session_data.get("selected_range_mm")
+        if selected_range:
+            x_min, x_max = selected_range
+            selected = [
+                p.get("thickness", 0.0) for p in profiles
+                if x_min <= p.get("y_mm", 0.0) <= x_max
+            ]
+            avg_selected = (sum(selected) / len(selected)) if selected else avg_all
+            range_start_mm, range_end_mm = float(x_min), float(x_max)
+        else:
+            avg_selected = avg_all
+            range_start_mm, range_end_mm = float(y_first), float(y_last)
+
         base.update({
             "n_pass": pass_count,
             "n_fail": n - pass_count,
@@ -465,12 +480,9 @@ class SessionLogger:
             "final_true_length_mm": last_length,
             "naive_length_span_mm": y_last - y_first,
             "avg_thickness_mm_all": avg_all,
-            "avg_thickness_mm_edge_excluded": avg_edge_excluded,
-            "edge_exclusion_percent": edge_pct,
-            "avg_thickness_range_profile_start": edge_n,
-            "avg_thickness_range_profile_end": n - edge_n - 1,
-            "avg_thickness_range_length_start_mm": profiles[edge_n].get("y_mm", 0.0) if edge_n < n else 0.0,
-            "avg_thickness_range_length_end_mm": profiles[n - edge_n - 1].get("y_mm", 0.0) if (n - edge_n - 1) >= 0 else 0.0,
+            "avg_thickness_mm_selected": avg_selected,
+            "avg_thickness_range_length_start_mm": range_start_mm,
+            "avg_thickness_range_length_end_mm": range_end_mm,
             "thickness_std_mm": std,
             "thickness_min_mm": min(thicknesses),
             "thickness_max_mm": max(thicknesses),

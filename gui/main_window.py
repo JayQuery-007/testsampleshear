@@ -82,6 +82,11 @@ class DimensionWorkstation(QMainWindow):
         self.operator_page.stop_clicked.connect(self.stop_inspection)
         self.operator_page.clear_clicked.connect(self._on_clear_data)
         self.operator_page.engineer_login_clicked.connect(self.launch_login_modal)
+        # Aug 2026: operator's committed range selection becomes the sheet's
+        # officially logged average (replaces automatic edge-exclusion).
+        self.operator_page.avg_region_committed.connect(
+            self.sheet_store.revise_last_sheet_average
+        )
         self.view_stack.addWidget(self.operator_page)
 
         # ── Engineer page ────────────────────────────────────────────────

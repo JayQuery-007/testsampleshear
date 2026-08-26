@@ -54,7 +54,6 @@ _CONFIG_ATTR_MAP = {
     "IDLE_TIMEOUT_S":            "_idle_timeout_s",
     "MM_PER_PROFILE":            "_mm_per_profile",
     "MM_PER_COUNT":              "_mm_per_count",
-    "EDGE_EXCLUSION_PERCENT":    "_edge_exclusion_percent",
 }
 
 # ── Hardware & Metrology ─────────────────────────────────────────────────────
@@ -574,20 +573,24 @@ class LiveHardwareWorker(QThread):
                 except Exception as exc:
                     print(f"[acquisition] shutdown error: {exc}")
 
-    def _calculate_average_thickness(
-        self, thickness_values, edge_percent: float = None
-    ) -> float:
-        if edge_percent is None:
-            edge_percent = self._edge_exclusion_percent
+    def _calculate_average_thickness(self, thickness_values) -> float:
+        """
+        Plain mean of every valid profile in the sheet.
+
+        Edge-exclusion was removed (Aug 2026): the reported/logged average
+        is now the same "plain full-sheet mean" the operator view's
+        Length-vs-Thickness plot shows by default. If the operator narrows
+        the range selector on that plot, that selection's average is what
+        gets committed as the sheet's official value instead (see
+        services/sheet_store.py: revise_last_sheet_average) — this method
+        only computes the automatic, whole-sheet fallback used the instant
+        a scan completes, before any manual range selection.
+        """
         if not thickness_values:
             return 0.0
-        n          = len(thickness_values)
-        edge_count = max(1, int(n * edge_percent / 100))
-        middle     = thickness_values[edge_count : n - edge_count] or thickness_values
-        avg = sum(middle) / len(middle)
+        avg = sum(thickness_values) / len(thickness_values)
         self.connection_status.emit(
-            f"Thickness: {avg:.3f}mm (avg of {len(middle)} profiles, "
-            f"excluded {edge_count} from each edge)"
+            f"Thickness: {avg:.3f}mm (avg of {len(thickness_values)} profiles)"
         )
         return avg
 

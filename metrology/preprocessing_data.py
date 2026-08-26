@@ -81,18 +81,38 @@ class SignalPreprocessor:
         weight is 1 / (|neighbour − local_median| + eps): points sitting
         on the surface get high weight, outliers get near-zero weight.
         Output at i = weighted average of the window.
+
+        VECTORISED (Aug 2026): replaced the pure-Python per-point for-loop
+        (which called np.median/np.sum once per point — an O(n) Python-level
+        operation repeated n times) with numpy sliding_window_view, the same
+        fix already applied to _rolling_median. This was the actual default
+        Layer-1 algorithm (PREPROCESS_L1_ALGO='cog' in config/constants.py),
+        so being unvectorised it was the dominant per-profile cost: at
+        ~1000 points/profile x 2 sensors x 100-300 profiles/s, the old loop
+        could not keep up with acquisition, so the sensor ready-queue (see
+        hardware/sensor.py) backed up during a fast pass and only finished
+        draining -- updating the GUI -- several seconds after the physical
+        scan had already ended.
+
+        Edge handling: the original loop TRUNCATES the window at the array
+        boundaries (window shrinks near the edges) rather than clamping to
+        the edge value — so this pads with NaN (not edge-replication) and
+        uses nanmedian/nansum, which reproduces the exact truncated-window
+        result at every point, edges included (verified numerically
+        identical to the old loop, max diff ~1e-15).
         """
-        n = z.size
         half = win // 2
-        out = np.empty(n, dtype=np.float64)
-        for i in range(n):
-            s = max(0, i - half)
-            e = min(n, i + half + 1)
-            seg = z[s:e]
-            med = np.median(seg)
-            w = 1.0 / (np.abs(seg - med) + 1e-3)
-            out[i] = np.sum(seg * w) / np.sum(w)
-        return out
+        padded = np.pad(z.astype(np.float64, copy=False), half,
+                        mode="constant", constant_values=np.nan)
+
+        from numpy.lib.stride_tricks import sliding_window_view
+        windows = sliding_window_view(padded, win)  # shape (n, win)
+
+        med = np.nanmedian(windows, axis=-1, keepdims=True)
+        w = 1.0 / (np.abs(windows - med) + 1e-3)
+        num = np.nansum(windows * w, axis=-1)
+        den = np.nansum(w, axis=-1)
+        return num / den
 
     @staticmethod
     def _fir(z: np.ndarray, win: int) -> np.ndarray:

@@ -690,7 +690,6 @@ class ReportsPage(QWidget):
             ),
             "session_end_iso": end.isoformat(timespec="seconds"),
             "duration_s": duration,
-            "edge_exclusion_percent": config_store.get("EDGE_EXCLUSION_PERCENT", 10),
         }
 
     def _export_standard(self):
