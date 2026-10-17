@@ -42,13 +42,15 @@ for _p in (_HERE, _PARENT):
         sys.path.insert(0, _p)
 
 import pyllt as llt
-from SensorClass import LLTSensor
+from hardware.sensor import LLTSensor
+from config import constants
 
-# ── Hardware configuration (matches metrology_worker.py) ──────────────────
-TOP_IP    = "169.254.58.101"
-BOT_IP    = "169.254.58.102"
-PARAM_TOP = os.path.join(_HERE, "toptest1.sc1")
-PARAM_BOT = os.path.join(_HERE, "bottom.sc1")
+# ── Hardware configuration (from config/constants.py) ─────────────────────
+TOP_IP    = constants.SENSOR_TOP_IP
+BOT_IP    = constants.SENSOR_BOT_IP
+PARAM_TOP = os.path.join(_PARENT, constants.SENSOR_PARAM_TOP)
+PARAM_BOT = os.path.join(_PARENT, constants.SENSOR_PARAM_BOT)
+FRAME_TIMEOUT_S = 2.0
 
 # ── Tuning ─────────────────────────────────────────────────────────────────
 ROI_HALF_MM            = 25.0    # use centre ±25 mm of the laser line
@@ -77,9 +79,12 @@ def connect_sensor(sensor, ip, param_path, label):
 
     res_array = (ct.c_uint * 4)()
     llt.get_resolutions(sensor.hLLT, res_array, 4)
-    sensor.resolution = res_array[0]
+    sensor.resolution = int(res_array[0])
 
     sensor.set_profile_structure()
+    # The .sc1 puts the sensor in encoder-trigger mode (frames only while the belt
+    # moves). Tramming is done with the belt stopped, so stream free-run instead.
+    llt.set_feature(sensor.hLLT, llt.FEATURE_FUNCTION_TRIGGER, llt.TRIG_INTERNAL)
     sensor.setup_callbacks()
     sensor.start_transfer()
     print(f"[SYSTEM] {label} online.\n")
@@ -129,8 +134,11 @@ def run_roll_calibration(sensor):
 
     # ── PHASE 1: SWEEP ────────────────────────────────────────────────────
     while True:
-        sensor.event.wait(timeout=2.0)
-        x_raw, z_raw, _ = next(sensor.data_gen())
+        try:
+            x_raw, z_raw, _pc, _ec = next(sensor.data_gen(FRAME_TIMEOUT_S))
+        except TimeoutError:
+            print("\r  [waiting for sensor frames...]", end="")
+            continue
 
         angle = compute_roll_angle_deg(x_raw, z_raw)
         if angle is None:
@@ -181,8 +189,10 @@ def run_roll_calibration(sensor):
 
     try:
         while True:
-            sensor.event.wait(timeout=2.0)
-            x_raw, z_raw, _ = next(sensor.data_gen())
+            try:
+                x_raw, z_raw, _pc, _ec = next(sensor.data_gen(FRAME_TIMEOUT_S))
+            except TimeoutError:
+                continue
 
             angle = compute_roll_angle_deg(x_raw, z_raw)
             if angle is None:
@@ -242,9 +252,9 @@ def main():
         try:
             sensor.stop_transfer()
             sensor.disconnect()
-            sensor.detele_dll_memory()
-        except Exception:
-            pass
+            sensor.delete_device()
+        except Exception as exc:
+            print(f"[SYSTEM] shutdown warning: {exc}")
 
 
 if __name__ == "__main__":
